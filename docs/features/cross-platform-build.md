@@ -1,0 +1,186 @@
+# Cross-platform Build Feature
+
+## Purpose and Scope
+
+Implements a lightweight, cross-platform Bash utility for building and storing versioned `llama.cpp` binaries on macOS and Linux, independent of LARM.
+
+## Execution Flow
+
+1. **Platform Detection**: OS, architecture, CPU count, compiler, GPU backend, CUDA availability
+2. **Dependency Validation**: Mandatory tools, backend-specific deps, optional accelerators
+3. **Version Resolution**: Latest release, nightly HEAD, or explicit ref → exact commit SHA
+4. **Source Management**: Clone/fetch/checkout detached HEAD in managed directory
+5. **Build Configuration**: CMake with Ninja, Release build, backend-specific options
+6. **Build Execution**: Compile with configurable jobs, verify binary produced
+7. **Validation**: Binary smoke tests (`--version`, `--help`), SHA256
+8. **Publication**: Atomic staging + move, metadata generation
+9. **Cleanup**: Lock release, temp dir removal
+
+## CLI Contract
+
+```bash
+llama-builder.sh [OPTIONS]
+
+Version selectors (one required):
+  --latest          Latest non-draft, non-prerelease release
+  --nightly         Upstream default branch HEAD
+  --ref <ref>       Tag, branch, or commit SHA
+
+Backend:
+  --backend <auto|metal|cuda|cpu>
+
+Build options:
+  --jobs <N>        Parallel jobs (default: CPU cores)
+  --output <DIR>    Runtime root (default: $HOME/AI/runtime)
+  --force           Rebuild even if verified exists
+  --dry-run         Show planned actions only
+
+Information:
+  --help            This help
+  --info            Platform info
+  --check           Dependency validation only
+
+Environment:
+  LLAMA_RUNTIME_HOME   Override runtime root
+  LLAMA_CUDA_ARCH      Override CUDA architecture (e.g., 86)
+```
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `LLAMA_RUNTIME_HOME` | `$HOME/AI/runtime` | Runtime root directory |
+| `LLAMA_CUDA_ARCH` | Auto-detected | CUDA architecture override |
+
+## Relevant Functions
+
+| Function | Purpose |
+|----------|---------|
+| `detect_platform` | Detect OS, arch, CPU, GPU, compiler |
+| `validate_dependencies` | Check mandatory/optional tools |
+| `resolve_version` | Resolve version selector to commit |
+| `manage_source` | Clone/fetch/checkout source |
+| `configure_build` | Build CMake args with revision-aware options |
+| `compute_build_fingerprint` | Generate build identity |
+| `execute_build` | Run CMake configure and build |
+| `validate_build` | Binary smoke tests + SHA256 |
+| `stage_release` | Atomic publish with metadata |
+| `acquire_lock` | Portable concurrent build lock |
+
+## Platform-specific Build Configuration
+
+### macOS (Metal)
+
+```bash
+-G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+-DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_COMMON=ON \
+-DGGML_NATIVE=ON -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+```
+
+### Linux (CUDA)
+
+```bash
+-G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+-DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_COMMON=ON \
+-DGGML_NATIVE=ON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
+```
+
+### Linux (CPU)
+
+```bash
+-G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+-DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_COMMON=ON \
+-DGGML_NATIVE=ON -DGGML_CUDA=OFF -DGGML_METAL=OFF
+```
+
+## Error Handling
+
+- `set -euo pipefail` ensures fail-fast
+- Trap cleanup on EXIT/INT/TERM/HUP
+- Nonzero exit on all failures
+- No silent fallbacks for invalid version selectors
+- CUDA missing produces actionable error, not silent CPU fallback
+
+## Artifact Structure
+
+```
+$LLAMA_RUNTIME_HOME/
+├── source/llama.cpp/           # Git repo
+├── builds/
+│   └── <build_id>/            # Build artifacts
+├── releases/
+│   └── <build_id>/
+│       ├── llama-server       # Executable
+│       └── metadata.json      # Build metadata
+├── logs/
+└── state/locks/               # Portable lock dirs
+```
+
+## Metadata Schema (metadata.json)
+
+```json
+{
+  "schema_version": 1,
+  "requested_reference": "latest",
+  "resolved_commit_sha": "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c",
+  "upstream_release_tag": "v1.2.0",
+  "operating_system": "linux",
+  "architecture": "x86_64",
+  "backend": "cuda",
+  "compiler_version": "GCC 13.3.0",
+  "cmake_version": "3.28.3",
+  "build_arguments": ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", ...],
+  "build_configuration_fingerprint": "b1aefd9cb91dd76f",
+  "binary_sha256": "sha256...",
+  "binary_version_output": "llama-server v1.2.0...",
+  "build_timestamp": "2026-12-17T23:33:12Z",
+  "validation_status": "BUILD_VERIFIED"
+}
+```
+
+## Known Limitations
+
+- No automatic production promotion
+- No inference testing or benchmarks
+- No cross-compilation
+- No scheduled update checks
+- No remote compilation
+- CUDA architecture detection limited to known GPUs (RTX 30/40, A100, H100)
+
+## Testing
+
+```bash
+# Syntax check
+bash -n llama-builder.sh
+
+# ShellCheck
+shellcheck -S warning llama-builder.sh
+
+# shfmt
+shfmt -d llama-builder.sh
+
+# Bats tests
+bats tests/lrb.bats
+
+# MkDocs
+mkdocs build --strict
+```
+
+## Operator Commands for Physical Validation
+
+### macOS Metal Build
+```bash
+./llama-builder.sh --latest --backend metal --jobs 8 --output ~/AI/runtime
+```
+
+### Linux CUDA Build
+```bash
+./llama-builder.sh --latest --backend cuda --jobs 8 --output ~/AI/runtime
+```
+
+### Linux CPU Build
+```bash
+./llama-builder.sh --latest --backend cpu --jobs 8 --output ~/AI/runtime
+```
+
+All physical builds remain `HUMAN_VALIDATION_PENDING` until operator provides evidence.
