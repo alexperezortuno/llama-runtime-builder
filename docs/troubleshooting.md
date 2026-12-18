@@ -62,7 +62,24 @@ sudo apt install jq  # or brew install jq
 
 **Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running.
 
-### NVIDIA GPU detected but nvcc missing
+### Invalid or missing compiler override
+
+**Error**: `Explicitly selected CC='/usr/bin/nonexistent' is not an executable file.`
+
+**Cause**: The compiler path supplied via `CC`, `CXX`, `CUDAHOSTCXX`, or `CUDACXX` does not exist or is not executable.
+
+**Solution**: Provide a valid path to an installed compiler executable:
+```bash
+CC=/usr/bin/gcc-12 ./llama-builder.sh --latest --backend cuda
+```
+
+### CMake compiler mismatch
+
+**Error**: `CMake C compiler mismatch: expected ..., got ...` or `CMake configured with different toolchain than requested. Aborting build.`
+
+**Cause**: The compiled CMake cache configured with a different compiler than the effective toolchain detected by the builder.
+
+**Solution**: Ensure environment variables match across invocations or run with `--force` to regenerate the build directory with the correct toolchain.
 
 **Error**: `NVIDIA GPU detected but CUDA Toolkit (nvcc) is missing`
 
