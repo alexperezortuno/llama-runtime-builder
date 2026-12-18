@@ -12,6 +12,7 @@ Thumbs.db
 .opencode
 .agents
 .apm-local
+.gitattributes
 out/
 gen/
 
