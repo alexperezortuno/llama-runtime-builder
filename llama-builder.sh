@@ -193,6 +193,7 @@ detect_platform() {
 		metal_available=true
 		cuda_available=false
 		nvidia_gpu=false
+		cuda_version=""
 		default_be="metal"
 		;;
 	Linux)
