@@ -72,6 +72,19 @@ The builder resolves each compiler from the standard CMake environment variable 
 - Metal and CPU build configurations omit CUDA compiler arguments (`CMAKE_CUDA_COMPILER`, `CMAKE_CUDA_HOST_COMPILER`, `CMAKE_CUDA_ARCHITECTURES`). CPU configuration explicitly disables CUDA via `-DGGML_CUDA=OFF`.
 - Dry-run reports **intended** compiler paths and versions. Full builds verify the **actual** compiler selection from `CMakeCache.txt` after CMake configuration and fail before compilation on mismatch.
 
+### CMake Toolchain Verification (Backend-Aware)
+
+The builder verifies that the compilers recorded in `CMakeCache.txt` match the intended effective toolchain after CMake configuration:
+
+- **Shared cache extraction helper** (`get_cmake_cache_property`): Extracts properties from `CMakeCache.txt` using `awk` (Bash 3.2+ compatible). Supports `STRING`, `FILEPATH`, and other cache types. Preserves values with spaces and embedded `=` signs. Returns empty for absent optional properties without failing.
+- **All backends**: Effective C compiler (`CMAKE_C_COMPILER`) and C++ compiler (`CMAKE_CXX_COMPILER`) are always validated. Missing required properties or mismatches cause verification failure.
+- **CUDA only**: Also validates `CMAKE_CUDA_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` when requested. Preserves existing CUDA toolchain override behavior.
+- **Metal and CPU**: Do not require CUDA compiler properties. Absence of CUDA entries in `CMakeCache.txt` is expected and non-fatal.
+- **Two verification paths with consistent rules**:
+  - `toolchain_matches_cmake_cache()`: Predicate used by existing-build reuse checks (`verify_existing_build`). Returns success/failure without diagnostics.
+  - `verify_toolchain_match()`: Strict verification used after CMake configuration (`execute_build`). Emits explicit diagnostics identifying backend, cache property, expected value, and actual/missing status. Fail-closed; never silently terminates.
+- **Root cause fixed (DEF-010)**: Previously, unconditional extraction of CUDA compiler entries caused `grep` exit 1 + `pipefail` to terminate Metal and CPU builds before compilation. Backend gating now avoids CUDA property access for non-CUDA backends.
+
 ### Build Fingerprint
 
 The build fingerprint includes the effective toolchain:
@@ -95,7 +108,9 @@ Identical effective toolchains produce deterministic fingerprints. Different eff
 | `manage_source` | Clone/fetch/checkout source |
 | `configure_build` | Build CMake args with revision-aware options and explicit compilers |
 | `compute_build_fingerprint` | Generate build identity including effective toolchain |
-| `verify_toolchain_match` | Verify configured CMake cache matches intended toolchain |
+| `get_cmake_cache_property` | Extract a single property from CMakeCache.txt (Bash 3.2+ awk) |
+| `toolchain_matches_cmake_cache` | Predicate: CMake cache matches intended toolchain |
+| `verify_toolchain_match` | Strict verification with diagnostics after CMake config |
 | `execute_build` | Run CMake configure and build |
 | `validate_build` | Binary smoke tests + SHA256 |
 | `stage_release` | Atomic publish with metadata |
