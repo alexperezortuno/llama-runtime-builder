@@ -11,6 +11,14 @@
 ./llama-builder.sh --latest --backend cpu
 ```
 
+### macOS Metal dry-run fails with `cuda_version: unbound variable`
+
+**Error**: `./llama-builder.sh: line 259: cuda_version: unbound variable`
+
+**Cause**: LRB-001.FIX.2 regression in `detect_platform()`: the Darwin branch did not initialize the local `cuda_version` variable before it was used by `PLATFORM_CUDA_VERSION="${cuda_version}"` under `set -u`. Fixed in LRB-001.FIX.3 by initializing `cuda_version=""` on the macOS branch.
+
+**Solution**: Update to 0.1.0-fix.3 or later. CUDA-specific values remain empty on Metal/CPU paths. Validate syntax with `bash -n llama-builder.sh`.
+
 ### Missing dependencies
 
 **Error**: Lists missing `git`, `cmake`, `ninja`, `curl`, `jq`, or compiler
