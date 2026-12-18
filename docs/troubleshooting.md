@@ -11,6 +11,14 @@
 ./llama-builder.sh --latest --backend cpu
 ```
 
+### Post-CMake execution failure on Metal/CPU builds (`grep` exit 1 / `pipefail`)
+
+**Error**: `+ grep '^CMAKE_CUDA_COMPILER:' CMakeCache.txt ... + exit 1`
+
+**Cause**: (DEF-010 / LRB-001.FIX.4) Toolchain verification unconditionally extracted CUDA compiler entries from `CMakeCache.txt`. Metal and CPU CMake configurations do not contain these entries, causing `grep` to exit 1 and `pipefail` under `set -eo pipefail` to terminate the builder before compilation begins.
+
+**Solution**: Update to 0.1.0-fix.4 or later. Toolchain verification is now backend-aware and only extracts CUDA compiler properties for CUDA builds. Metal and CPU verifications succeed without CUDA entries in `CMakeCache.txt`.
+
 ### macOS Metal dry-run fails with `cuda_version: unbound variable`
 
 **Error**: `./llama-builder.sh: line 259: cuda_version: unbound variable`
