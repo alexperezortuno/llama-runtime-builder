@@ -1302,3 +1302,259 @@ EOF
     [ "$(cat "${TEST_RUNTIME_HOME}/out.txt")" = "${mock_bin}/gcc|13.3.0" ]
     grep -q "Using default CC" "${TEST_RUNTIME_HOME}/err.log"
 }
+
+# ============================================================================
+# LRB-001.FIX.3 Cross-Platform Toolchain Initialization Regression Tests
+# ============================================================================
+
+make_fix3_mock_bin() {
+    local mock_bin="$1"
+    local os="$2"
+    mkdir -p "${mock_bin}"
+
+    cat > "${mock_bin}/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = "ls-remote" ]; then
+    # Parse last argument for pattern
+    p=""
+    for a in "$@"; do p="$a"; done
+    case "$p" in
+        refs/tags/b*) echo "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c refs/tags/b100"; exit 0;;
+        refs/tags/b100) echo "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c refs/tags/b100"; exit 0;;
+        *3ea58b1*) echo "3ea58b123c87a5a9f414fd9cd7476092655e6b8f $p"; exit 0;;
+        refs/tags/*) echo "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c $p"; exit 0;;
+        refs/heads/*) exit 0;;
+        HEAD) echo "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c HEAD"; exit 0;;
+    esac
+fi
+exit 0
+EOF
+    chmod +x "${mock_bin}/git"
+
+    if [ "$os" = "Darwin" ]; then
+        cat > "${mock_bin}/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -s) echo "Darwin" ;;
+    -m) echo "arm64" ;;
+    -n) echo "macos-test" ;;
+    *) echo "Darwin" ;;
+esac
+EOF
+        cat > "${mock_bin}/clang" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then exit 1; fi
+echo "Apple clang version 21.0.0 (clang-2100.0.0.0)"
+EOF
+        cp "${mock_bin}/clang" "${mock_bin}/clang++"
+        chmod +x "${mock_bin}/uname" "${mock_bin}/clang" "${mock_bin}/clang++"
+    else
+        # Linux
+        cat > "${mock_bin}/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -s) echo "Linux" ;;
+    -m) echo "x86_64" ;;
+    *) echo "Linux" ;;
+esac
+EOF
+        cat > "${mock_bin}/gcc" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "13.3.0"; else echo "gcc 13.3.0"; fi
+EOF
+        cp "${mock_bin}/gcc" "${mock_bin}/g++"
+        chmod +x "${mock_bin}/uname" "${mock_bin}/gcc" "${mock_bin}/g++"
+    fi
+}
+
+@test "fix3-01: macOS ARM64 with Metal dry-run succeeds without CUDA toolkit" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --ref 3ea58b123c87a5a9f414fd9cd7476092655e6b8f --backend metal --jobs 8 --output "${TEST_RUNTIME_HOME}/runtime" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Platform: macos/arm64" ]]
+    [[ "$output" =~ "Backend: metal" ]]
+    [[ ! "$output" =~ "CUDA version" ]]
+    [[ ! "$output" =~ "unbound variable" ]]
+}
+
+@test "fix3-02: macOS ARM64 with Metal dry-run succeeds without ccache" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    run env PATH="${mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        have_cmd() {
+            if [ "$1" = "ccache" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        main --ref 3ea58b123c87a5a9f414fd9cd7476092655e6b8f --backend metal --jobs 2 --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
+    '
+    [ "$status" -eq 0 ]
+    [[ ! "$output" =~ "ccache enabled" ]]
+    [[ ! "$output" =~ "CMAKE_C_COMPILER_LAUNCHER" ]]
+}
+
+@test "fix3-03: Linux CPU backend dry-run succeeds without CUDA toolkit" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Linux"
+    run env PATH="${mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        have_cmd() {
+            if [ "$1" = "nvidia-smi" ] || [ "$1" = "nvcc" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        main --latest --backend cpu --jobs 2 --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Platform: linux/x86_64" ]]
+    [[ "$output" =~ "Backend: cpu" ]]
+    [[ ! "$output" =~ "CUDA version" ]]
+}
+
+@test "fix3-04: Linux CUDA dry-run respects valid explicit compiler overrides" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Linux"
+    cat > "${mock_bin}/my-gcc" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "12.4.0"; else echo "gcc 12.4.0"; fi
+EOF
+    cat > "${mock_bin}/my-g++" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "12.4.0"; else echo "g++ 12.4.0"; fi
+EOF
+    cat > "${mock_bin}/host-g++" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "12.4.0"; else echo "g++ 12.4.0"; fi
+EOF
+    cat > "${mock_bin}/my-nvcc" <<'EOF'
+#!/bin/sh
+echo "Cuda compilation tools, release 12.0, V12.0.140"
+EOF
+    chmod +x "${mock_bin}/my-gcc" "${mock_bin}/my-g++" "${mock_bin}/host-g++" "${mock_bin}/my-nvcc"
+    run env PATH="${mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        nvidia-smi() {
+            case "$*" in
+                -L*) echo "GPU 0: NVIDIA RTX 3060"; return 0;;
+                *compute_cap*) echo "8.6"; return 0;;
+            esac
+            return 0
+        }
+        nvcc() { "${CUDACXX}" "$@"; }
+        have_cmd() {
+            case "$1" in
+                nvidia-smi|nvcc) return 0;;
+            esac
+            command -v "$1" >/dev/null 2>&1
+        }
+        export CC="'"${mock_bin}/my-gcc"'"
+        export CXX="'"${mock_bin}/my-g++"'"
+        export CUDACXX="'"${mock_bin}/my-nvcc"'"
+        export CUDAHOSTCXX="'"${mock_bin}/host-g++"'"
+        main --latest --backend cuda --jobs 2 --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Effective CC: ${mock_bin}/my-gcc (12.4.0)" ]]
+    [[ "$output" =~ "Effective CXX: ${mock_bin}/my-g++ (12.4.0)" ]]
+    [[ "$output" =~ "Effective CUDACXX: ${mock_bin}/my-nvcc (12.0.140)" ]]
+    [[ "$output" =~ "Effective CUDAHOSTCXX: ${mock_bin}/host-g++ (12.4.0)" ]]
+    [[ "$output" =~ "CMAKE_CUDA_ARCHITECTURES=86" ]]
+}
+
+@test "fix3-05: explicit CUDA backend with missing NVCC fails with diagnostic" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Linux"
+    run env PATH="${mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        nvidia-smi() { echo "GPU 0: NVIDIA RTX 3060"; return 0; }
+        have_cmd() {
+            case "$1" in
+                nvidia-smi) return 0;;
+                nvcc) return 1;;
+            esac
+            command -v "$1" >/dev/null 2>&1
+        }
+        main --latest --backend cuda --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "CUDA backend requested but nvcc (CUDA Toolkit) is missing" ]]
+}
+
+@test "fix3-06: auto backend selection on Apple Silicon chooses metal" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --latest --dry-run --output "${TEST_RUNTIME_HOME}/runtime"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Default backend: metal" ]]
+    [[ "$output" =~ "Backend: metal" ]]
+}
+
+@test "fix3-07: repeated Metal dry-runs produce consistent fingerprints" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    local run_args=(--latest --backend metal --output "${TEST_RUNTIME_HOME}/runtime" --dry-run)
+    
+    out1=$(env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" "${run_args[@]}" 2>&1)
+    fp1=$(echo "$out1" | grep "Build fingerprint:" | sed 's/.*Build fingerprint: //')
+    id1=$(echo "$out1" | grep "Build ID:" | sed 's/.*Build ID: //')
+    
+    out2=$(env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" "${run_args[@]}" 2>&1)
+    fp2=$(echo "$out2" | grep "Build fingerprint:" | sed 's/.*Build fingerprint: //')
+    id2=$(echo "$out2" | grep "Build ID:" | sed 's/.*Build ID: //')
+    
+    [ -n "$fp1" ]
+    [ "$fp1" = "$fp2" ]
+    [ -n "$id1" ]
+    [ "$id1" = "$id2" ]
+}
+
+@test "fix3-08: no irrelevant CUDA CMake arguments in Metal and CPU configurations" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    # Metal
+    run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --latest --backend metal --dry-run --output "${TEST_RUNTIME_HOME}/r1"
+    [ "$status" -eq 0 ]
+    [[ ! "$output" =~ "CMAKE_CUDA_COMPILER" ]]
+    [[ ! "$output" =~ "CMAKE_CUDA_HOST_COMPILER" ]]
+    [[ ! "$output" =~ "CMAKE_CUDA_ARCHITECTURES" ]]
+    [[ ! "$output" =~ "GGML_CUDA=ON" ]]
+    
+    # CPU
+    local cpu_mock_bin="${TEST_RUNTIME_HOME}/cpu_mock_bin"
+    make_fix3_mock_bin "${cpu_mock_bin}" "Linux"
+    run env PATH="${cpu_mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        have_cmd() {
+            case "$1" in
+                nvidia-smi|nvcc) return 1;;
+            esac
+            command -v "$1" >/dev/null 2>&1
+        }
+        main --latest --backend cpu --dry-run --output "'"${TEST_RUNTIME_HOME}/r2"'"
+    '
+    [ "$status" -eq 0 ]
+    [[ ! "$output" =~ "CMAKE_CUDA_COMPILER" ]]
+    [[ ! "$output" =~ "CMAKE_CUDA_HOST_COMPILER" ]]
+    [[ ! "$output" =~ "CMAKE_CUDA_ARCHITECTURES" ]]
+    [[ ! "$output" =~ "GGML_CUDA=ON" ]]
+    [[ "$output" =~ "GGML_CUDA=OFF" ]]
+}
+
+@test "fix3-09: no unbound variable errors in non-CUDA paths" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    # Metal
+    make_fix3_mock_bin "${mock_bin}" "Darwin"
+    run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --latest --backend metal --dry-run --output "${TEST_RUNTIME_HOME}/r1"
+    [ "$status" -eq 0 ]
+    [[ ! "$output" =~ "unbound variable" ]]
+    
+    # CPU
+    make_fix3_mock_bin "${mock_bin}" "Linux"
+    run env PATH="${mock_bin}:${PATH}" bash -c '
+        source "$LRB_SCRIPT"
+        have_cmd() { if [ "$1" = "nvcc" ]; then return 1; fi; command -v "$1" >/dev/null 2>&1; }
+        main --latest --backend cpu --dry-run --output "'"${TEST_RUNTIME_HOME}/r2"'"
+    '
+    [ "$status" -eq 0 ]
+    [[ ! "$output" =~ "unbound variable" ]]
+}
