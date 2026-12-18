@@ -43,6 +43,10 @@ Information:
 Environment:
   LLAMA_RUNTIME_HOME   Override runtime root
   LLAMA_CUDA_ARCH      Override CUDA architecture (e.g., 86)
+  CC                   C compiler executable override
+  CXX                  C++ compiler executable override
+  CUDAHOSTCXX          CUDA host compiler executable override
+  CUDACXX              CUDA compiler executable override
 ```
 
 ## Environment Variables
@@ -50,18 +54,45 @@ Environment:
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `LLAMA_RUNTIME_HOME` | `$HOME/AI/runtime` | Runtime root directory |
-| `LLAMA_CUDA_ARCH` | Auto-detected | CUDA architecture override |
+| `LLAMA_CUDA_ARCH` | Auto-detected | CUDA architecture override (two-digit compute capability, e.g. `86`) |
+| `CC` | `gcc` (Linux) / `clang` (macOS) | C compiler executable override |
+| `CXX` | `g++` (Linux) / `clang++` (macOS) | C++ compiler executable override |
+| `CUDAHOSTCXX` | `g++` (Linux) | CUDA host compiler executable override (CUDA backend only) |
+| `CUDACXX` | `nvcc` (Linux) | CUDA compiler executable override (CUDA backend only) |
+
+### Effective Toolchain Detection
+
+The builder resolves each compiler from the standard CMake environment variable when set, otherwise from the platform default executable on `PATH`.
+
+- Explicitly selected compiler executables are validated. A missing or non-executable path fails before any build starts. There is no silent fallback.
+- Compiler paths and actual versions are detected from the selected executables.
+- CUDA compiler overrides (`CUDAHOSTCXX`, `CUDACXX`) only affect CUDA backend identity. CPU and Metal build identities are independent of these variables.
+- Dry-run reports **intended** compiler paths and versions. Full builds verify the **actual** compiler selection from `CMakeCache.txt` after CMake configuration and fail before compilation on mismatch.
+
+### Build Fingerprint
+
+The build fingerprint includes the effective toolchain:
+
+- C compiler executable path and detected version (`CC`)
+- C++ compiler executable path and detected version (`CXX`)
+- CUDA compiler executable path and version when backend is `cuda` (`CUDACXX`)
+- CUDA host compiler executable path and version when backend is `cuda` (`CUDAHOSTCXX`)
+- Resolved commit, platform/arch, backend, CMake arguments, and CMake version
+
+Identical effective toolchains produce deterministic fingerprints. Different effective toolchains produce different fingerprints and build IDs.
 
 ## Relevant Functions
 
 | Function | Purpose |
 |----------|---------|
 | `detect_platform` | Detect OS, arch, CPU, GPU, compiler |
+| `resolve_effective_compiler` | Resolve and version-check a compiler override or default |
 | `validate_dependencies` | Check mandatory/optional tools |
 | `resolve_version` | Resolve version selector to commit |
 | `manage_source` | Clone/fetch/checkout source |
-| `configure_build` | Build CMake args with revision-aware options |
-| `compute_build_fingerprint` | Generate build identity |
+| `configure_build` | Build CMake args with revision-aware options and explicit compilers |
+| `compute_build_fingerprint` | Generate build identity including effective toolchain |
+| `verify_toolchain_match` | Verify configured CMake cache matches intended toolchain |
 | `execute_build` | Run CMake configure and build |
 | `validate_build` | Binary smoke tests + SHA256 |
 | `stage_release` | Atomic publish with metadata |
