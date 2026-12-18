@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.0-fix.2] - 2026-12-18
+
+- Effective toolchain detection supporting standard CMake environment variables (`CC`, `CXX`, `CUDAHOSTCXX`, `CUDACXX`) (LRB-001.FIX.2).
+- Strict validation and version detection for explicit compiler executables.
+- Build fingerprint correctness including effective C, C++, CUDA, and CUDA host compilers.
+- CMake configuration verification to ensure configured toolchain matches intended overrides before building.
+- Metadata schema expansion to record effective compiler paths and versions.
+- Targeted Bats regression tests covering toolchain overrides, error conditions, and build identity determinism.
+
+## [0.1.0-fix.1] - 2026-12-17
+
+- Send diagnostic logging to stderr while preserving log file append behavior (LRB-001.FIX.1).
+- Reserve stdout for machine-readable function return values.
+- Validate detected CUDA architecture as a two-digit compute capability identifier.
+- Prevent unresolved dry-run placeholders from appearing as verified commit SHAs or build fingerprints.
+- Add Bats regression tests for command substitution output contamination, CMake argument integrity, version resolution output, and GitHub API HTTP 403 dry-run reporting.
+
 ## [0.1.0] - 2026-12-17
 
 - Initial implementation of `llama-builder.sh` (LRB-001).
