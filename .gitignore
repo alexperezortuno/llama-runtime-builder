@@ -1,8 +1,23 @@
-### Example user template template
-### Example user template
+# Build artifacts
+site/
+
+# OS
+.DS_Store
+Thumbs.db
 
 # IntelliJ project files
-.idea
+.idea/
+.vscode/
 *.iml
-out
-gen
+.opencode
+.agents
+.apm-local
+out/
+gen/
+
+# Test artifacts
+/tmp/lrb-*
+
+
+# APM dependencies
+apm_modules/
