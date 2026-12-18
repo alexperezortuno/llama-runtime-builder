@@ -67,6 +67,9 @@ The builder resolves each compiler from the standard CMake environment variable 
 - Explicitly selected compiler executables are validated. A missing or non-executable path fails before any build starts. There is no silent fallback.
 - Compiler paths and actual versions are detected from the selected executables.
 - CUDA compiler overrides (`CUDAHOSTCXX`, `CUDACXX`) only affect CUDA backend identity. CPU and Metal build identities are independent of these variables.
+- Optional CUDA values (version, compiler paths, host compiler paths) are initialized empty when CUDA is unavailable, including macOS ARM64. No synthetic CUDA version or path is invented.
+- `ccache` is optional. When absent, CMake compiler launcher arguments are omitted and the build continues.
+- Metal and CPU build configurations omit CUDA compiler arguments (`CMAKE_CUDA_COMPILER`, `CMAKE_CUDA_HOST_COMPILER`, `CMAKE_CUDA_ARCHITECTURES`). CPU configuration explicitly disables CUDA via `-DGGML_CUDA=OFF`.
 - Dry-run reports **intended** compiler paths and versions. Full builds verify the **actual** compiler selection from `CMakeCache.txt` after CMake configuration and fail before compilation on mismatch.
 
 ### Build Fingerprint
@@ -202,6 +205,11 @@ mkdocs build --strict
 ### macOS Metal Build
 ```bash
 ./llama-builder.sh --latest --backend metal --jobs 8 --output ~/AI/runtime
+```
+
+Dry-run validation without CUDA toolkit:
+```bash
+./llama-builder.sh --ref 3ea58b123c87a5a9f414fd9cd7476092655e6b8f --backend metal --jobs 8 --output "$HOME/AI/runtime-test" --dry-run
 ```
 
 ### Linux CUDA Build
