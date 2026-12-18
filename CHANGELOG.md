@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.0-fix.3] - 2026-12-18
+
+- Fix cross-platform regression (LRB-001.FIX.3) that caused unbound variable `cuda_version` error on macOS ARM64 and other non-CUDA platforms.
+- Ensure all optional toolchain variables (`cuda_version`, `EFFECTIVE_CUDACXX_*`, `EFFECTIVE_CUDAHOSTCXX_*`) are initialized empty/absent when CUDA is unavailable.
+- Prevent inclusion of irrelevant CUDA compiler arguments (`CMAKE_CUDA_COMPILER`, `CMAKE_CUDA_HOST_COMPILER`, `CMAKE_CUDA_ARCHITECTURES`) in Metal and CPU build configurations.
+- Verify that missing optional `ccache` remains non-blocking for toolchain detection and build execution.
+- Add comprehensive Bats regression tests covering macOS ARM64 Metal, Linux CPU, and explicit CUDA toolchain overrides.
+
 ## [0.1.0-fix.2] - 2026-12-18
 
 - Effective toolchain detection supporting standard CMake environment variables (`CC`, `CXX`, `CUDAHOSTCXX`, `CUDACXX`) (LRB-001.FIX.2).
