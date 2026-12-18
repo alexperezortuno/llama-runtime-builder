@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.0-fix.4] - 2026-12-18
+
+- Fix backend-aware CMake toolchain verification (DEF-010) that caused post-CMake execution failure on Metal and CPU builds when CUDA compiler entries were absent from CMakeCache.txt.
+- Implement shared CMake cache property extraction helper (`get_cmake_cache_property`) compatible with Bash 3.2+, supporting STRING/FILEPATH types, preserving spaces/equals in values, returning empty for optional properties.
+- Update `toolchain_matches_cmake_cache()` and `verify_toolchain_match()` to only extract CUDA-specific compiler properties (`CMAKE_CUDA_COMPILER`, `CMAKE_CUDA_HOST_COMPILER`) for CUDA backend; Metal and CPU builds no longer require CUDA entries.
+- Add actionable diagnostics identifying backend, cache property, expected value, and actual/missing status for missing required properties and compiler mismatches.
+- Add 19 Bats regression tests covering Metal/CPU without CUDA properties, CUDA with full toolchain, missing required properties, mismatches, STRING/FILEPATH types, values with spaces/equals, both verification functions consistency, mocked Metal/CPU builds reaching compilation, failed verification preventing publication, and lock cleanup on verification failure.
+- All 89 Bats tests pass; shellcheck, shfmt, bash -n validation pass.
+
 ## [0.1.0-fix.3] - 2026-12-18
 
 - Fix cross-platform regression (LRB-001.FIX.3) that caused unbound variable `cuda_version` error on macOS ARM64 and other non-CUDA platforms.
