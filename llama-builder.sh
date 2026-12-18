@@ -11,7 +11,6 @@ set -euo pipefail
 readonly SCRIPT_NAME="llama-builder.sh"
 readonly SCRIPT_VERSION="0.1.0"
 readonly UPSTREAM_REPO="https://github.com/ggml-org/llama.cpp.git"
-readonly UPSTREAM_API="https://api.github.com/repos/ggml-org/llama.cpp"
 readonly DEFAULT_RUNTIME_HOME="${HOME}/AI/runtime"
 DEFAULT_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 readonly DEFAULT_JOBS
@@ -56,6 +55,8 @@ EFFECTIVE_CUDACXX_PATH=""
 EFFECTIVE_CUDACXX_VERSION=""
 EFFECTIVE_CUDAHOSTCXX_PATH=""
 EFFECTIVE_CUDAHOSTCXX_VERSION=""
+GIT_REMOTE_ERROR=""
+SOURCE_REPO_PREPARED=false
 
 # ============================================================================
 # Utility functions
@@ -99,7 +100,18 @@ sha256_file() {
 # ============================================================================
 latest_release_has_sha() {
 	local tag="$1"
-	git ls-remote "${UPSTREAM_REPO}" "refs/tags/${tag}" 2>/dev/null | awk '{print $1}'
+	local sha
+	sha=$(git ls-remote "${UPSTREAM_REPO}" "refs/tags/${tag}" 2>/dev/null | awk '{print $1}')
+	if [[ -n "${sha}" ]]; then
+		# If annotated tag (peeled commit exists), get the peeled commit
+		local peeled
+		peeled=$(git ls-remote "${UPSTREAM_REPO}" "refs/tags/${tag}^{}" 2>/dev/null | awk '{print $1}')
+		if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
+			echo "${peeled}"
+		else
+			echo "${sha}"
+		fi
+	fi
 }
 
 # ============================================================================
@@ -271,7 +283,7 @@ validate_dependencies() {
 	local missing_mandatory=()
 	local missing_optional=()
 
-	for cmd in git cmake ninja curl jq; do
+	for cmd in git cmake ninja jq; do
 		if ! have_cmd "${cmd}"; then
 			missing_mandatory+=("${cmd}")
 		fi
@@ -353,9 +365,9 @@ provide_install_hints() {
 		"nvcc (CUDA Toolkit)")
 			[[ "${os}" == "linux" ]] && info "  CUDA Toolkit: https://developer.nvidia.com/cuda-downloads"
 			;;
-		curl | jq)
-			[[ "${os}" == "macos" ]] && info "  ${dep}: brew install ${dep}"
-			[[ "${os}" == "linux" ]] && info "  ${dep}: sudo apt install ${dep}"
+		jq)
+			[[ "${os}" == "macos" ]] && info "  jq: brew install jq"
+			[[ "${os}" == "linux" ]] && info "  jq: sudo apt install jq"
 			;;
 		gcc | g++)
 			[[ "${os}" == "linux" ]] && info "  ${dep}: sudo apt install build-essential"
@@ -427,110 +439,37 @@ resolve_version() {
 	fi
 }
 
-github_api_get() {
-	local url="$1"
-	local out_file="$2"
-	local tmp_err http_code curl_exit=0
-	tmp_err=$(mktemp)
-	if http_code=$(curl -s -o "${out_file}" -w "%{http_code}" \
-		--connect-timeout 10 --max-time 30 \
-		-H "Accept: application/vnd.github.v3+json" \
-		"${url}" 2>"${tmp_err}"); then
-		:
-	else
-		curl_exit=$?
-		local err_msg
-		err_msg=$(cat "${tmp_err}" 2>/dev/null || echo "unknown error")
-		rm -f "${tmp_err}"
-		case ${curl_exit} in
-		28)
-			if [[ "${err_msg}" == *[Cc]onnect* ]]; then
-				error "GitHub API connection timed out (exit code 28, connect-timeout 10s) for ${url}: ${err_msg}"
-			else
-				error "GitHub API transfer timed out (exit code 28, max-time 30s) for ${url}: ${err_msg}"
-			fi
-			;;
-		6 | 7)
-			error "GitHub API connection failed (exit code ${curl_exit}) for ${url}: ${err_msg}"
-			;;
-		*)
-			error "GitHub API curl failed (exit code ${curl_exit}) for ${url}: ${err_msg}"
-			;;
-		esac
-		return 1
-	fi
-	rm -f "${tmp_err}"
-	if [[ "${http_code}" != "200" ]]; then
-		local preview
-		preview=$(head -c 200 "${out_file}" 2>/dev/null || echo "")
-		error "GitHub API HTTP failure (status ${http_code}) for ${url}. Response: ${preview}"
-		return 1
-	fi
-	return 0
-}
-
 resolve_latest_release() {
-	local response
-	local url="${UPSTREAM_API}/releases?per_page=100"
+	info "Resolving latest release from git tags..."
+	local tag remote_out err_file err_msg
 
-	info "Fetching latest release from GitHub API..."
-	if ! have_cmd jq; then
-		error "jq is required for resolving latest release via GitHub API. Please install jq."
+	err_file=$(mktemp)
+	if ! remote_out=$(git ls-remote --tags "${UPSTREAM_REPO}" 'refs/tags/b*' 2>"${err_file}"); then
+		err_msg=$(cat "${err_file}" 2>/dev/null || echo "git ls-remote failed")
+		rm -f "${err_file}"
+		error "Failed to list upstream tags: ${err_msg}"
+		return 1
+	fi
+	rm -f "${err_file}"
+
+	tag=$(printf '%s\n' "${remote_out}" | awk '
+		$2 ~ /^refs\/tags\/b[0-9]+$/ {
+			n = substr($2, 12) + 0
+			if (n > max) { max = n; num = substr($2, 12) }
+		}
+		END { if (num != "") print "b" num }
+	')
+
+	if [[ -z "${tag}" ]]; then
+		error "No b-prefixed release tags found in upstream repository."
 		return 1
 	fi
 
-	local tmp_body
-	tmp_body=$(mktemp)
-	if ! github_api_get "${url}" "${tmp_body}"; then
-		rm -f "${tmp_body}"
-		return 1
-	fi
-
-	response=$(cat "${tmp_body}" || true)
-	rm -f "${tmp_body}"
-
-	if [[ -z "${response}" ]]; then
-		error "GitHub API returned empty response for ${url}"
-		return 1
-	fi
-
-	if ! echo "${response}" | jq -e . >/dev/null 2>&1; then
-		error "GitHub API returned invalid JSON for ${url}"
-		return 1
-	fi
-
-	local release_data
-	release_data=$(echo "${response}" | jq -r '
-        if type == "array" then
-            map(select(.draft == false and .prerelease == false))
-            | sort_by(.published_at)
-            | reverse
-            | .[0]
-            | if . == null then empty else "\(.tag_name)\t\(.target_commitish)" end
-        else
-            empty
-        end
-    ' 2>/dev/null || true)
-
-	if [[ -z "${release_data}" || "${release_data}" == "null" ]]; then
-		error "No suitable release found (empty release list or no non-draft/non-prerelease releases)."
-		return 1
-	fi
-
-	RESOLVED_TAG=$(echo "${release_data}" | cut -f1)
-	local target_commitish
-	target_commitish=$(echo "${release_data}" | cut -f2)
-
-	# Resolve tag to exact commit SHA
+	RESOLVED_TAG="${tag}"
 	RESOLVED_COMMIT=$(latest_release_has_sha "${RESOLVED_TAG}")
 	if [[ -z "${RESOLVED_COMMIT}" ]]; then
-		# Fallback to target_commitish if it's a valid commit SHA
-		if [[ "${target_commitish}" =~ ^[0-9a-f]{40}$ ]]; then
-			RESOLVED_COMMIT="${target_commitish}"
-		else
-			error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
-			return 1
-		fi
+		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
+		return 1
 	fi
 
 	SELECTED_VERSION="latest (${RESOLVED_TAG})"
@@ -555,41 +494,306 @@ resolve_ref() {
 	local ref="$1"
 	info "Resolving explicit reference: ${ref}"
 
-	local commit=""
-	# Try as tag first
-	commit=$(git ls-remote "${UPSTREAM_REPO}" "refs/tags/${ref}" 2>/dev/null | awk '{print $1}')
-	if [[ -z "${commit}" ]]; then
-		# Try as branch
-		commit=$(git ls-remote "${UPSTREAM_REPO}" "refs/heads/${ref}" 2>/dev/null | awk '{print $1}')
-	fi
-	if [[ -z "${commit}" && "${ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
-		# Resolve/verify commit SHA via GitHub API
-		if have_cmd curl && have_cmd jq; then
-			local url="${UPSTREAM_API}/commits/${ref}"
-			local tmp_body
-			tmp_body=$(mktemp)
-			if github_api_get "${url}" "${tmp_body}"; then
-				if [[ ! -s "${tmp_body}" ]]; then
-					warn "GitHub API returned empty response for commit ${ref}"
-				elif ! jq -e . "${tmp_body}" >/dev/null 2>&1; then
-					warn "GitHub API returned invalid JSON for commit ${ref}"
-				else
-					commit=$(jq -r '.sha // empty' "${tmp_body}" 2>/dev/null || true)
-				fi
-			fi
-			rm -f "${tmp_body}"
-		fi
-	fi
+	GIT_REMOTE_ERROR=""
 
-	if [[ -z "${commit}" ]]; then
-		error "Failed to resolve reference: ${ref}. Check that the tag, branch, or commit exists."
+	# Resolve both tag and branch first so collisions are explicit.
+	local tag_commit branch_commit
+	tag_commit=$(resolve_tag_ref "${ref}" || true)
+	branch_commit=$(resolve_branch_ref "${ref}" || true)
+
+	if [[ -n "${tag_commit}" && -n "${branch_commit}" ]]; then
+		error "Ambiguous reference '${ref}': exists as both a branch and a tag. Use an explicit ref (refs/heads/${ref} or refs/tags/${ref}) or a commit SHA."
 		return 1
 	fi
 
-	RESOLVED_COMMIT="${commit}"
-	RESOLVED_TAG="${ref}"
-	SELECTED_VERSION="ref (${ref})"
+	if [[ -n "${tag_commit}" ]]; then
+		RESOLVED_COMMIT="${tag_commit}"
+		RESOLVED_TAG="${ref}"
+		SELECTED_VERSION="ref (${ref})"
+		return 0
+	fi
+
+	if [[ -n "${branch_commit}" ]]; then
+		RESOLVED_COMMIT="${branch_commit}"
+		RESOLVED_TAG="${ref}"
+		SELECTED_VERSION="ref (${ref})"
+		return 0
+	fi
+
+	# Try as commit SHA (full or abbreviated)
+	if [[ "${ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
+		local commit
+		commit=$(resolve_commit_sha "${ref}" || true)
+		if [[ -n "${commit}" ]]; then
+			RESOLVED_COMMIT="${commit}"
+			RESOLVED_TAG="${ref}"
+			SELECTED_VERSION="ref (${ref})"
+			return 0
+		fi
+	fi
+
+	if [[ -n "${GIT_REMOTE_ERROR}" ]]; then
+		error "Remote repository unavailable or network failure while resolving '${ref}': ${GIT_REMOTE_ERROR}"
+		return 1
+	fi
+
+	error "Failed to resolve reference: ${ref}. Check that the tag, branch, or commit exists."
+	return 1
+}
+
+# Query a remote ref with bounded network behavior.
+remote_ls_remote() {
+	local pattern="$1"
+	local out
+	if ! out=$(git ls-remote "${UPSTREAM_REPO}" "${pattern}" 2>/dev/null); then
+		GIT_REMOTE_ERROR="git ls-remote failed for ${pattern}"
+		return 1
+	fi
+	printf '%s\n' "${out}"
+}
+
+# Resolve tag reference (lightweight or annotated) using git ls-remote
+resolve_tag_ref() {
+	local tag="$1"
+	local out sha
+
+	out=$(remote_ls_remote "refs/tags/${tag}" || true)
+	sha=$(printf '%s\n' "${out}" | awk 'NF {print $1; exit}')
+	if [[ -z "${sha}" ]]; then
+		return 1
+	fi
+
+	# Check if it's an annotated tag (peeled commit exists)
+	local peeled_out peeled
+	peeled_out=$(remote_ls_remote "refs/tags/${tag}^{}" || true)
+	peeled=$(printf '%s\n' "${peeled_out}" | awk 'NF {print $1; exit}')
+	if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
+		# Annotated tag - return the peeled commit SHA
+		info "Resolved annotated tag ${tag} to commit ${peeled}"
+		echo "${peeled}"
+	else
+		# Lightweight tag - the tag object IS the commit
+		info "Resolved lightweight tag ${tag} to commit ${sha}"
+		echo "${sha}"
+	fi
+}
+
+# Resolve branch reference using git ls-remote
+resolve_branch_ref() {
+	local branch="$1"
+	local out sha
+
+	out=$(remote_ls_remote "refs/heads/${branch}" || true)
+	sha=$(printf '%s\n' "${out}" | awk 'NF {print $1; exit}')
+	if [[ -n "${sha}" ]]; then
+		info "Resolved branch ${branch} to commit ${sha}"
+		echo "${sha}"
+		return 0
+	fi
+	return 1
+}
+
+# Resolve commit SHA (full or abbreviated) using native Git operations
+resolve_commit_sha() {
+	local sha="$1"
+	local resolved=""
+
+	# Full SHA (40 hex chars) - verify it's a commit object
+	if [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		resolved=$(verify_commit_object "${sha}" || true)
+		if [[ -n "${resolved}" ]]; then
+			info "Verified full commit SHA ${sha}"
+			echo "${resolved}"
+			return 0
+		fi
+		return 1
+	fi
+
+	# Abbreviated SHA (7-39 hex chars) - requires local repository
+	if [[ "${sha}" =~ ^[0-9a-f]{7,39}$ ]]; then
+		if [[ -z "${SOURCE_DIR:-}" ]]; then
+			error "Cannot verify commit '${sha}': no local source repository configured (empty response for commit lookup)."
+			return 1
+		fi
+
+		if [[ "${DRY_RUN}" == "true" ]]; then
+			# Dry-run: only attempt local resolution if source repo exists
+			if [[ -d "${SOURCE_DIR}/.git" ]]; then
+				resolved=$(resolve_abbrev_local "${sha}" || true)
+				if [[ -n "${resolved}" ]]; then
+					info "Resolved abbreviated SHA ${sha} to ${resolved} (local)"
+					echo "${resolved}"
+					return 0
+				fi
+			fi
+			warn "Cannot resolve abbreviated SHA ${sha} in dry-run: requires local repository objects. Run without --dry-run to fetch, or provide the full 40-character commit SHA."
+			return 1
+		fi
+
+		# Real build: ensure source repo is prepared, then resolve
+		if ! prepare_source_repo; then
+			error "Failed to prepare source repository for commit resolution"
+			return 1
+		fi
+
+		resolved=$(resolve_abbrev_local "${sha}" || true)
+		if [[ -n "${resolved}" ]]; then
+			info "Resolved abbreviated SHA ${sha} to ${resolved}"
+			echo "${resolved}"
+			return 0
+		fi
+
+		error "Ambiguous or unknown abbreviated SHA: ${sha}. Provide more characters or the full commit SHA."
+		return 1
+	fi
+
+	return 1
+}
+
+# Verify a full 40-char SHA is a commit object
+verify_commit_object() {
+	local sha="$1"
+	local verified=""
+
+	# First try local repository if available
+	if [[ -d "${SOURCE_DIR}/.git" ]]; then
+		verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
+		if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
+			echo "${verified}"
+			return 0
+		fi
+	fi
+
+	# For real build, prepare the repository and try to fetch the exact object.
+	if [[ "${DRY_RUN}" == "false" ]]; then
+		if ! prepare_source_repo; then
+			return 1
+		fi
+		verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
+		if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
+			echo "${verified}"
+			return 0
+		fi
+
+		# Bounded fallback: fetch the single requested commit object.
+		if fetch_commit_object "${sha}"; then
+			verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
+			if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
+				echo "${verified}"
+				return 0
+			fi
+		fi
+
+		if is_shallow_repo; then
+			error "Requested commit ${sha} is not available in the shallow source repository. Insufficient shallow history. Run: git -C ${SOURCE_DIR} fetch --unshallow origin"
+		else
+			error "Requested commit ${sha} is not available locally and could not be fetched. It may not be a commit object or the remote refused the request."
+		fi
+		return 1
+	fi
+
+	return 1
+}
+
+# Resolve abbreviated SHA against local Git objects
+resolve_abbrev_local() {
+	local abbrev="$1"
+	local resolved=""
+
+	# Use git rev-parse with --verify to ensure it's unambiguous and a commit
+	resolved=$(git -C "${SOURCE_DIR}" rev-parse --verify "${abbrev}^{commit}" 2>/dev/null || true)
+	if [[ -n "${resolved}" && "${resolved}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "${resolved}"
+		return 0
+	fi
+	return 1
+}
+
+# True when the source repository is shallow
+is_shallow_repo() {
+	[[ -d "${SOURCE_DIR}/.git" ]] || return 1
+	[[ "$(git -C "${SOURCE_DIR}" rev-parse --is-shallow-repository 2>/dev/null || echo false)" == "true" ]]
+}
+
+# Fetch a single commit object (bounded network operation)
+fetch_commit_object() {
+	local sha="$1"
+	info "Fetching specific commit object ${sha}..."
+	if run_logged git -C "${SOURCE_DIR}" fetch --no-tags origin "${sha}"; then
+		return 0
+	fi
+	return 1
+}
+
+# Verify an existing repository origin is the official upstream
+verify_source_origin() {
+	local remote_url
+	remote_url=$(git -C "${SOURCE_DIR}" remote get-url origin 2>/dev/null || echo "")
+	if [[ ! "${remote_url}" =~ ggml-org/llama\.cpp ]]; then
+		error "Source directory ${SOURCE_DIR} exists but is not the official llama.cpp repository (origin: ${remote_url})."
+		return 1
+	fi
 	return 0
+}
+
+# Reject unsafe source directory states without deleting anything.
+validate_source_directory() {
+	if [[ -e "${SOURCE_DIR}" && ! -d "${SOURCE_DIR}" ]]; then
+		error "Source path ${SOURCE_DIR} exists but is not a directory. Refusing to overwrite."
+		return 1
+	fi
+	if [[ -d "${SOURCE_DIR}" && ! -d "${SOURCE_DIR}/.git" ]]; then
+		if [[ -n "$(ls -A "${SOURCE_DIR}" 2>/dev/null)" ]]; then
+			error "Source directory ${SOURCE_DIR} exists but is not a Git repository and is not empty. Refusing to delete or overwrite it. Move it aside manually and retry."
+			return 1
+		fi
+	fi
+	return 0
+}
+
+# Prepare source repository (clone or fetch) for real builds
+prepare_source_repo() {
+	if [[ "${DRY_RUN}" == "true" ]]; then
+		return 0
+	fi
+	if [[ "${SOURCE_REPO_PREPARED}" == "true" ]]; then
+		return 0
+	fi
+
+	if ! validate_source_directory; then
+		return 1
+	fi
+
+	if [[ ! -d "${SOURCE_DIR}/.git" ]]; then
+		info "Cloning llama.cpp repository for commit resolution..."
+		mkdir -p "$(dirname "${SOURCE_DIR}")"
+		if ! run_logged git clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
+			error "Failed to clone repository from ${UPSTREAM_REPO}."
+			return 1
+		fi
+	else
+		# Verify remote origin before any fetch.
+		if ! verify_source_origin; then
+			return 1
+		fi
+		info "Fetching updates for commit resolution..."
+		if ! run_logged git -C "${SOURCE_DIR}" fetch origin --tags --prune; then
+			error "Failed to fetch repository updates from origin."
+			return 1
+		fi
+	fi
+
+	SOURCE_REPO_PREPARED=true
+	return 0
+}
+
+# Run a command, appending output to the log and keeping stdout clean.
+run_logged() {
+	if [[ -n "${LOG_FILE:-}" && -f "${LOG_FILE}" ]]; then
+		"$@" 2>&1 | tee -a "${LOG_FILE}" >&2
+	else
+		"$@" >&2
+	fi
 }
 
 # ============================================================================
@@ -598,41 +802,61 @@ resolve_ref() {
 manage_source() {
 	info "Managing source repository at ${SOURCE_DIR}"
 
+	# Validate source directory state (never delete non-empty invalid dirs)
+	if ! validate_source_directory; then
+		return 1
+	fi
+
 	if [[ ! -d "${SOURCE_DIR}/.git" ]]; then
 		info "Cloning llama.cpp repository..."
 		if [[ "${DRY_RUN}" == "true" ]]; then
 			info "[DRY-RUN] Would clone: git clone ${UPSTREAM_REPO} ${SOURCE_DIR}"
 			return
 		fi
-		rm -rf "${SOURCE_DIR}"
 		mkdir -p "$(dirname "${SOURCE_DIR}")"
-		git clone "${UPSTREAM_REPO}" "${SOURCE_DIR}" 2>&1 | tee -a "${LOG_FILE}"
+		if ! run_logged git clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
+			die "Failed to clone repository from ${UPSTREAM_REPO}."
+		fi
 	else
 		# Verify remote origin matches upstream
-		local remote_url
-		remote_url=$(git -C "${SOURCE_DIR}" remote get-url origin 2>/dev/null || echo "")
-		if [[ ! "${remote_url}" =~ ggml-org/llama.cpp ]]; then
-			die "Source directory ${SOURCE_DIR} exists but is not the official llama.cpp repository (origin: ${remote_url})."
+		if ! verify_source_origin; then
+			die "Source directory ${SOURCE_DIR} exists but is not the official llama.cpp repository."
 		fi
 		info "Repository exists, fetching updates..."
 		if [[ "${DRY_RUN}" == "true" ]]; then
 			info "[DRY-RUN] Would fetch: git -C ${SOURCE_DIR} fetch origin --tags --prune"
 			return
 		fi
-		git -C "${SOURCE_DIR}" fetch origin --tags --prune 2>&1 | tee -a "${LOG_FILE}"
+		# Skip fetch if already prepared during commit resolution.
+		if [[ "${SOURCE_REPO_PREPARED}" != "true" ]]; then
+			if ! run_logged git -C "${SOURCE_DIR}" fetch origin --tags --prune; then
+				die "Failed to fetch repository updates from origin."
+			fi
+			SOURCE_REPO_PREPARED=true
+		fi
 	fi
 
-	info "Checking out commit ${RESOLVED_COMMIT}..."
-	if [[ "${DRY_RUN}" == "true" ]]; then
-		info "[DRY-RUN] Would checkout: git -C ${SOURCE_DIR} checkout --detach ${RESOLVED_COMMIT}"
-		return
-	fi
+	# Ensure requested commit is available (may need fetch in shallow repos).
+	if [[ "${DRY_RUN}" == "false" ]]; then
+		if ! git -C "${SOURCE_DIR}" rev-parse --verify "${RESOLVED_COMMIT}^{commit}" >/dev/null 2>&1; then
+			# Try bounded single-commit fetch.
+			if ! fetch_commit_object "${RESOLVED_COMMIT}"; then
+				if is_shallow_repo; then
+					die "Requested commit ${RESOLVED_COMMIT} is not available in the shallow source repository. Insufficient shallow history. Run: git -C ${SOURCE_DIR} fetch --unshallow origin"
+				else
+					die "Requested commit ${RESOLVED_COMMIT} is not available locally and could not be fetched."
+				fi
+			fi
+		fi
 
-	if [[ -n "$(git -C "${SOURCE_DIR}" status --porcelain 2>/dev/null)" ]]; then
-		die "Local modifications or untracked files detected in source repository at ${SOURCE_DIR}. Unexpected changes are rejected. Commit, stash, or clean changes manually."
-	fi
+		if [[ -n "$(git -C "${SOURCE_DIR}" status --porcelain 2>/dev/null)" ]]; then
+			die "Local modifications or untracked files detected in source repository at ${SOURCE_DIR}. Unexpected changes are rejected. Commit, stash, or clean changes manually."
+		fi
 
-	git -C "${SOURCE_DIR}" checkout --detach "${RESOLVED_COMMIT}" 2>&1 | tee -a "${LOG_FILE}"
+		if ! run_logged git -C "${SOURCE_DIR}" checkout --detach "${RESOLVED_COMMIT}"; then
+			die "Failed to checkout commit ${RESOLVED_COMMIT}."
+		fi
+	fi
 }
 
 # ============================================================================
