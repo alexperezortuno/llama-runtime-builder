@@ -15,7 +15,8 @@ readonly UPSTREAM_API="https://api.github.com/repos/ggml-org/llama.cpp"
 readonly DEFAULT_RUNTIME_HOME="${HOME}/AI/runtime"
 DEFAULT_JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 readonly DEFAULT_JOBS
-readonly LOCK_TIMEOUT=300
+# Allow override for testing; default 300s
+LOCK_TIMEOUT="${LLAMA_LOCK_TIMEOUT:-300}"
 readonly BUILD_SCHEMA_VERSION="1"
 
 # ============================================================================
@@ -47,6 +48,14 @@ VALIDATION_STATUS="BUILD_FAILED"
 BINARY_VERSION_OUTPUT=""
 BUILD_CMAKE_ARGS=()
 REQUESTED_REFERENCE=""
+EFFECTIVE_CC_PATH=""
+EFFECTIVE_CC_VERSION=""
+EFFECTIVE_CXX_PATH=""
+EFFECTIVE_CXX_VERSION=""
+EFFECTIVE_CUDACXX_PATH=""
+EFFECTIVE_CUDACXX_VERSION=""
+EFFECTIVE_CUDAHOSTCXX_PATH=""
+EFFECTIVE_CUDAHOSTCXX_VERSION=""
 
 # ============================================================================
 # Utility functions
@@ -58,9 +67,9 @@ log() {
 	local timestamp
 	timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 	if [[ -n "${LOG_FILE:-}" && -f "${LOG_FILE}" ]]; then
-		echo "[${timestamp}] [${level}] ${msg}" | tee -a "${LOG_FILE}"
+		echo "[${timestamp}] [${level}] ${msg}" | tee -a "${LOG_FILE}" >&2
 	else
-		echo "[${timestamp}] [${level}] ${msg}"
+		echo "[${timestamp}] [${level}] ${msg}" >&2
 	fi
 }
 
@@ -94,8 +103,56 @@ latest_release_has_sha() {
 }
 
 # ============================================================================
-# Platform detection
+# Effective toolchain detection
 # ============================================================================
+resolve_effective_compiler() {
+	local var_name="$1"
+	local default_cmd="$2"
+	local resolved_path=""
+	local resolved_version=""
+	local explicit_value="${!var_name:-}"
+
+	if [[ -n "${explicit_value}" ]]; then
+		if [[ "${explicit_value}" == */* ]]; then
+			resolved_path="${explicit_value}"
+		else
+			resolved_path=$(command -v "${explicit_value}" 2>/dev/null || echo "")
+			if [[ -z "${resolved_path}" ]]; then
+				die "Explicitly selected ${var_name}='${explicit_value}' not found in PATH."
+			fi
+		fi
+		if [[ ! -x "${resolved_path}" ]]; then
+			die "Explicitly selected ${var_name}='${explicit_value}' is not an executable file."
+		fi
+		info "Using explicit ${var_name}: ${resolved_path}"
+	else
+		if ! have_cmd "${default_cmd}"; then
+			die "Default compiler '${default_cmd}' not found in PATH."
+		fi
+		resolved_path=$(command -v "${default_cmd}")
+		info "Using default ${var_name}: ${resolved_path}"
+	fi
+
+	case "${resolved_path}" in
+	*nvcc*)
+		local nvcc_line
+		nvcc_line=$("${resolved_path}" --version 2>/dev/null | grep "release" | head -1 || echo "")
+		resolved_version=$(echo "${nvcc_line}" | sed -n 's/.* V\([0-9.]*\).*/\1/p')
+		if [[ -z "${resolved_version}" ]]; then
+			resolved_version=$(echo "${nvcc_line}" | sed -n 's/.*release \([0-9.]*\).*/\1/p')
+		fi
+		;;
+	*)
+		resolved_version=$("${resolved_path}" -dumpfullversion 2>/dev/null || "${resolved_path}" --version 2>/dev/null | head -1 | sed -nE 's/.*version ([0-9]+\.[0-9.]+).*/\1/p' || echo "")
+		;;
+	esac
+	if [[ -z "${resolved_version}" ]]; then
+		resolved_version="unknown"
+	fi
+
+	echo "${resolved_path}|${resolved_version}"
+}
+
 detect_platform() {
 	local os arch cpu_count compiler cuda_available cuda_version nvidia_gpu metal_available default_be
 
@@ -110,7 +167,17 @@ detect_platform() {
 		if [[ "${arch}" != "arm64" ]]; then
 			die "Unsupported macOS architecture: ${arch}. Only ARM64 (Apple Silicon) is supported."
 		fi
-		compiler="Apple Clang $(clang --version 2>/dev/null | head -1 | sed -E 's/.*version ([0-9.]+).*/\1/' || echo unknown)"
+
+		# Effective compiler detection for macOS (Metal backend uses clang)
+		local cc_result cxx_result
+		cc_result=$(resolve_effective_compiler "CC" "clang")
+		EFFECTIVE_CC_PATH="${cc_result%%|*}"
+		EFFECTIVE_CC_VERSION="${cc_result##*|}"
+		cxx_result=$(resolve_effective_compiler "CXX" "clang++")
+		EFFECTIVE_CXX_PATH="${cxx_result%%|*}"
+		EFFECTIVE_CXX_VERSION="${cxx_result##*|}"
+		compiler="Apple Clang ${EFFECTIVE_CC_VERSION}"
+
 		metal_available=true
 		cuda_available=false
 		nvidia_gpu=false
@@ -122,7 +189,17 @@ detect_platform() {
 		if [[ "${arch}" != "x86_64" ]]; then
 			die "Unsupported Linux architecture: ${arch}. Only x86_64 is supported."
 		fi
-		compiler="GCC $(gcc -dumpfullversion 2>/dev/null || gcc --version 2>/dev/null | head -1 | awk '{print $3}' || echo unknown)"
+
+		# Effective compiler detection for Linux
+		local cc_result cxx_result cuda_result cuda_host_result
+		cc_result=$(resolve_effective_compiler "CC" "gcc")
+		EFFECTIVE_CC_PATH="${cc_result%%|*}"
+		EFFECTIVE_CC_VERSION="${cc_result##*|}"
+		cxx_result=$(resolve_effective_compiler "CXX" "g++")
+		EFFECTIVE_CXX_PATH="${cxx_result%%|*}"
+		EFFECTIVE_CXX_VERSION="${cxx_result##*|}"
+		compiler="GCC ${EFFECTIVE_CC_VERSION}"
+
 		metal_available=false
 
 		if have_cmd nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then
@@ -131,16 +208,32 @@ detect_platform() {
 				cuda_available=true
 				cuda_version=$(nvcc --version 2>/dev/null | grep "release" | sed 's/.*release \([0-9.]*\).*/\1/' || echo "unknown")
 				default_be="cuda"
+
+				# CUDA compiler detection
+				cuda_result=$(resolve_effective_compiler "CUDACXX" "nvcc")
+				EFFECTIVE_CUDACXX_PATH="${cuda_result%%|*}"
+				EFFECTIVE_CUDACXX_VERSION="${cuda_result##*|}"
+				cuda_host_result=$(resolve_effective_compiler "CUDAHOSTCXX" "g++")
+				EFFECTIVE_CUDAHOSTCXX_PATH="${cuda_host_result%%|*}"
+				EFFECTIVE_CUDAHOSTCXX_VERSION="${cuda_host_result##*|}"
 			else
 				cuda_available=false
 				cuda_version=""
 				default_be="cuda_missing"
+				EFFECTIVE_CUDACXX_PATH=""
+				EFFECTIVE_CUDACXX_VERSION=""
+				EFFECTIVE_CUDAHOSTCXX_PATH=""
+				EFFECTIVE_CUDAHOSTCXX_VERSION=""
 			fi
 		else
 			nvidia_gpu=false
 			cuda_available=false
 			cuda_version=""
 			default_be="cpu"
+			EFFECTIVE_CUDACXX_PATH=""
+			EFFECTIVE_CUDACXX_VERSION=""
+			EFFECTIVE_CUDAHOSTCXX_PATH=""
+			EFFECTIVE_CUDAHOSTCXX_VERSION=""
 		fi
 		;;
 	*)
@@ -159,10 +252,16 @@ detect_platform() {
 	info "Platform: ${PLATFORM_OS}/${PLATFORM_ARCH}"
 	info "CPU cores: ${PLATFORM_CPU_COUNT}"
 	info "Compiler: ${PLATFORM_COMPILER}"
-	info "Default backend: ${DEFAULT_BACKEND}"
-	if [[ "${PLATFORM_CUDA_AVAILABLE}" == "true" ]]; then info "CUDA version: ${PLATFORM_CUDA_VERSION}"; fi
+	info "Effective CC: ${EFFECTIVE_CC_PATH} (${EFFECTIVE_CC_VERSION})"
+	info "Effective CXX: ${EFFECTIVE_CXX_PATH} (${EFFECTIVE_CXX_VERSION})"
+	if [[ "${PLATFORM_CUDA_AVAILABLE}" == "true" ]]; then
+		info "CUDA version: ${PLATFORM_CUDA_VERSION}"
+		info "Effective CUDACXX: ${EFFECTIVE_CUDACXX_PATH} (${EFFECTIVE_CUDACXX_VERSION})"
+		info "Effective CUDAHOSTCXX: ${EFFECTIVE_CUDAHOSTCXX_PATH} (${EFFECTIVE_CUDAHOSTCXX_VERSION})"
+	fi
 	if [[ "${PLATFORM_NVIDIA_GPU}" == "true" ]]; then info "NVIDIA GPU: detected"; fi
 	if [[ "${PLATFORM_METAL_AVAILABLE}" == "true" ]]; then info "Metal: available"; fi
+	info "Default backend: ${DEFAULT_BACKEND}"
 }
 
 # ============================================================================
@@ -180,10 +279,10 @@ validate_dependencies() {
 
 	# Compiler checks
 	if [[ "${PLATFORM_OS}" == "macos" ]]; then
-		if ! have_cmd clang; then missing_mandatory+=("clang"); fi
+		if [[ -z "${EFFECTIVE_CC_PATH:-}" ]]; then missing_mandatory+=("clang (via CC)"); fi
 	elif [[ "${PLATFORM_OS}" == "linux" ]]; then
-		if ! have_cmd gcc; then missing_mandatory+=("gcc"); fi
-		if ! have_cmd g++; then missing_mandatory+=("g++"); fi
+		if [[ -z "${EFFECTIVE_CC_PATH:-}" ]]; then missing_mandatory+=("gcc (via CC)"); fi
+		if [[ -z "${EFFECTIVE_CXX_PATH:-}" ]]; then missing_mandatory+=("g++ (via CXX)"); fi
 	fi
 
 	if ! have_cmd sha256sum && ! have_cmd shasum; then
@@ -192,8 +291,8 @@ validate_dependencies() {
 
 	case "${SELECTED_BACKEND}" in
 	cuda)
-		if ! have_cmd nvcc; then
-			missing_mandatory+=("nvcc (CUDA Toolkit)")
+		if [[ -z "${EFFECTIVE_CUDACXX_PATH:-}" ]]; then
+			missing_mandatory+=("nvcc (via CUDACXX)")
 		fi
 		;;
 	metal)
@@ -318,8 +417,56 @@ resolve_version() {
 		;;
 	esac
 
-	if [[ -n "${RESOLVED_TAG:-}" ]]; then info "Release tag: ${RESOLVED_TAG}"; fi
-	info "Resolved commit: ${RESOLVED_COMMIT:-unknown}"
+	if [[ -n "${RESOLVED_TAG:-}" && "${RESOLVED_TAG}" != "TAG_PENDING" ]]; then
+		info "Release tag: ${RESOLVED_TAG}"
+	fi
+	if [[ "${RESOLVED_COMMIT:-}" == "COMMIT_SHA_PENDING" ]]; then
+		info "Resolved commit: <unresolved: requires network>"
+	else
+		info "Resolved commit: ${RESOLVED_COMMIT:-unknown}"
+	fi
+}
+
+github_api_get() {
+	local url="$1"
+	local out_file="$2"
+	local tmp_err http_code curl_exit=0
+	tmp_err=$(mktemp)
+	if http_code=$(curl -s -o "${out_file}" -w "%{http_code}" \
+		--connect-timeout 10 --max-time 30 \
+		-H "Accept: application/vnd.github.v3+json" \
+		"${url}" 2>"${tmp_err}"); then
+		:
+	else
+		curl_exit=$?
+		local err_msg
+		err_msg=$(cat "${tmp_err}" 2>/dev/null || echo "unknown error")
+		rm -f "${tmp_err}"
+		case ${curl_exit} in
+		28)
+			if [[ "${err_msg}" == *[Cc]onnect* ]]; then
+				error "GitHub API connection timed out (exit code 28, connect-timeout 10s) for ${url}: ${err_msg}"
+			else
+				error "GitHub API transfer timed out (exit code 28, max-time 30s) for ${url}: ${err_msg}"
+			fi
+			;;
+		6 | 7)
+			error "GitHub API connection failed (exit code ${curl_exit}) for ${url}: ${err_msg}"
+			;;
+		*)
+			error "GitHub API curl failed (exit code ${curl_exit}) for ${url}: ${err_msg}"
+			;;
+		esac
+		return 1
+	fi
+	rm -f "${tmp_err}"
+	if [[ "${http_code}" != "200" ]]; then
+		local preview
+		preview=$(head -c 200 "${out_file}" 2>/dev/null || echo "")
+		error "GitHub API HTTP failure (status ${http_code}) for ${url}. Response: ${preview}"
+		return 1
+	fi
+	return 0
 }
 
 resolve_latest_release() {
@@ -332,22 +479,41 @@ resolve_latest_release() {
 		return 1
 	fi
 
-	if ! response=$(curl -sfL -H "Accept: application/vnd.github.v3+json" "${url}" 2>/dev/null); then
-		error "Failed to fetch releases from GitHub API. Check network connectivity."
+	local tmp_body
+	tmp_body=$(mktemp)
+	if ! github_api_get "${url}" "${tmp_body}"; then
+		rm -f "${tmp_body}"
+		return 1
+	fi
+
+	response=$(cat "${tmp_body}" || true)
+	rm -f "${tmp_body}"
+
+	if [[ -z "${response}" ]]; then
+		error "GitHub API returned empty response for ${url}"
+		return 1
+	fi
+
+	if ! echo "${response}" | jq -e . >/dev/null 2>&1; then
+		error "GitHub API returned invalid JSON for ${url}"
 		return 1
 	fi
 
 	local release_data
 	release_data=$(echo "${response}" | jq -r '
-        map(select(.draft == false and .prerelease == false))
-        | sort_by(.published_at)
-        | reverse
-        | .[0]
-        | "\(.tag_name)\t\(.target_commitish)"
-    ' 2>/dev/null)
+        if type == "array" then
+            map(select(.draft == false and .prerelease == false))
+            | sort_by(.published_at)
+            | reverse
+            | .[0]
+            | if . == null then empty else "\(.tag_name)\t\(.target_commitish)" end
+        else
+            empty
+        end
+    ' 2>/dev/null || true)
 
 	if [[ -z "${release_data}" || "${release_data}" == "null" ]]; then
-		error "No suitable release found (no non-draft, non-prerelease releases)."
+		error "No suitable release found (empty release list or no non-draft/non-prerelease releases)."
 		return 1
 	fi
 
@@ -399,8 +565,19 @@ resolve_ref() {
 	if [[ -z "${commit}" && "${ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
 		# Resolve/verify commit SHA via GitHub API
 		if have_cmd curl && have_cmd jq; then
-			commit=$(curl -sfL -H "Accept: application/vnd.github.v3+json" \
-				"${UPSTREAM_API}/commits/${ref}" 2>/dev/null | jq -r '.sha // empty' 2>/dev/null)
+			local url="${UPSTREAM_API}/commits/${ref}"
+			local tmp_body
+			tmp_body=$(mktemp)
+			if github_api_get "${url}" "${tmp_body}"; then
+				if [[ ! -s "${tmp_body}" ]]; then
+					warn "GitHub API returned empty response for commit ${ref}"
+				elif ! jq -e . "${tmp_body}" >/dev/null 2>&1; then
+					warn "GitHub API returned invalid JSON for commit ${ref}"
+				else
+					commit=$(jq -r '.sha // empty' "${tmp_body}" 2>/dev/null || true)
+				fi
+			fi
+			rm -f "${tmp_body}"
 		fi
 	fi
 
@@ -451,9 +628,8 @@ manage_source() {
 		return
 	fi
 
-	if ! git -C "${SOURCE_DIR}" diff --quiet 2>/dev/null || ! git -C "${SOURCE_DIR}" diff --cached --quiet 2>/dev/null; then
-		warn "Local modifications detected in source repository. Stashing..."
-		git -C "${SOURCE_DIR}" stash push -m "llama-builder auto-stash $(date -u +%Y%m%d-%H%M%S)" 2>&1 | tee -a "${LOG_FILE}"
+	if [[ -n "$(git -C "${SOURCE_DIR}" status --porcelain 2>/dev/null)" ]]; then
+		die "Local modifications or untracked files detected in source repository at ${SOURCE_DIR}. Unexpected changes are rejected. Commit, stash, or clean changes manually."
 	fi
 
 	git -C "${SOURCE_DIR}" checkout --detach "${RESOLVED_COMMIT}" 2>&1 | tee -a "${LOG_FILE}"
@@ -463,7 +639,10 @@ manage_source() {
 # Build configuration
 # ============================================================================
 option_defined() {
-	grep -qE "(^|[^A-Za-z0-9_])option\([[:space:]]*$1([[:space:]]|$)" "${SOURCE_DIR}/CMakeLists.txt" "${SOURCE_DIR}/ggml/CMakeLists.txt" 2>/dev/null
+	# Match option() only at start of line (optional leading whitespace).
+	# Commented lines like "# option(...)" do not match because '#' is not whitespace.
+	grep -qE "^[[:space:]]*option[[:space:]]*\([[:space:]]*$1([[:space:]]|$)" \
+		"${SOURCE_DIR}/CMakeLists.txt" "${SOURCE_DIR}/ggml/CMakeLists.txt" 2>/dev/null
 }
 
 resolve_cmake_option() {
@@ -494,6 +673,26 @@ configure_build() {
 		info "Resolved CMake options: metal=${metal_opt:-MISSING}, cuda=${cuda_opt:-MISSING}, native=${native_opt:-MISSING}"
 	else
 		info "Source not inspected (dry-run or missing); using current upstream option names."
+	fi
+
+	# Set effective compiler paths for CMake
+	if [[ -n "${EFFECTIVE_CC_PATH:-}" ]]; then
+		cmake_args+=(-DCMAKE_C_COMPILER="${EFFECTIVE_CC_PATH}")
+		info "Setting CMAKE_C_COMPILER to: ${EFFECTIVE_CC_PATH}"
+	fi
+	if [[ -n "${EFFECTIVE_CXX_PATH:-}" ]]; then
+		cmake_args+=(-DCMAKE_CXX_COMPILER="${EFFECTIVE_CXX_PATH}")
+		info "Setting CMAKE_CXX_COMPILER to: ${EFFECTIVE_CXX_PATH}"
+	fi
+	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" ]]; then
+			cmake_args+=(-DCMAKE_CUDA_COMPILER="${EFFECTIVE_CUDACXX_PATH}")
+			info "Setting CMAKE_CUDA_COMPILER to: ${EFFECTIVE_CUDACXX_PATH}"
+		fi
+		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" ]]; then
+			cmake_args+=(-DCMAKE_CUDA_HOST_COMPILER="${EFFECTIVE_CUDAHOSTCXX_PATH}")
+			info "Setting CMAKE_CUDA_HOST_COMPILER to: ${EFFECTIVE_CUDAHOSTCXX_PATH}"
+		fi
 	fi
 
 	cmake_args+=(
@@ -532,6 +731,9 @@ configure_build() {
 			cuda_arch=$(detect_cuda_arch)
 			info "Detected CUDA architecture: ${cuda_arch}"
 		fi
+		if [[ ! "${cuda_arch}" =~ ^[0-9]{2}$ ]]; then
+			die "Invalid CUDA architecture detected or provided: '${cuda_arch}'. Must be two-digit compute capability."
+		fi
 		cmake_args+=(
 			"-D${cuda_opt}=ON"
 			-DCMAKE_CUDA_ARCHITECTURES="${cuda_arch}"
@@ -553,7 +755,30 @@ configure_build() {
 }
 
 detect_cuda_arch() {
+	# Explicit override takes precedence
+	if [[ -n "${LLAMA_CUDA_ARCH:-}" ]]; then
+		local arch="${LLAMA_CUDA_ARCH}"
+		if [[ "${arch}" =~ ^[0-9]{2}$ ]] && [[ ${arch} -ge 50 && ${arch} -le 99 ]]; then
+			info "Using explicit CUDA architecture from LLAMA_CUDA_ARCH: ${arch}"
+			echo "${arch}"
+			return 0
+		else
+			die "Invalid LLAMA_CUDA_ARCH value: ${arch}. Must be two-digit compute capability (e.g., 86)."
+		fi
+	fi
+
+	# Try to query actual GPU compute capability
 	if have_cmd nvidia-smi; then
+		local cc
+		# nvidia-smi --query-gpu=compute_cap --format=csv,noheader returns e.g. "8.6"
+		cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')
+		if [[ -n "${cc}" && "${cc}" =~ ^[0-9]{2}$ ]]; then
+			info "Detected GPU compute capability: ${cc}"
+			echo "${cc}"
+			return 0
+		fi
+
+		# Fallback: try nvidia-smi --query-gpu=name and map known names
 		local gpu_name
 		gpu_name=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
 		case "${gpu_name}" in
@@ -575,17 +800,36 @@ detect_cuda_arch() {
 			;;
 		esac
 	fi
-	echo "86"
+
+	# Unknown GPU - require explicit override
+	die "Unknown NVIDIA GPU. Automatic CUDA architecture detection failed. Set LLAMA_CUDA_ARCH explicitly (e.g., export LLAMA_CUDA_ARCH=86) or ensure nvidia-smi reports compute capability."
 }
 
 compute_build_fingerprint() {
+	if [[ "${RESOLVED_COMMIT:-}" == "COMMIT_SHA_PENDING" ]]; then
+		BUILD_FINGERPRINT=""
+		BUILD_ID=""
+		info "Build fingerprint: <unresolved: version resolution failed>"
+		return 0
+	fi
+
 	local fingerprint_data=""
 	fingerprint_data+="${RESOLVED_COMMIT}|"
 	fingerprint_data+="${PLATFORM_OS}|"
 	fingerprint_data+="${PLATFORM_ARCH}|"
 	fingerprint_data+="${SELECTED_BACKEND}|"
 	fingerprint_data+="${BUILD_CMAKE_ARGS[*]}|"
-	fingerprint_data+="${PLATFORM_COMPILER}|"
+
+	# Include effective toolchain in fingerprint
+	local toolchain_data=""
+	toolchain_data+="CC=${EFFECTIVE_CC_PATH:-}${EFFECTIVE_CC_VERSION:+:${EFFECTIVE_CC_VERSION}}|"
+	toolchain_data+="CXX=${EFFECTIVE_CXX_PATH:-}${EFFECTIVE_CXX_VERSION:+:${EFFECTIVE_CXX_VERSION}}|"
+	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		toolchain_data+="CUDACXX=${EFFECTIVE_CUDACXX_PATH:-}${EFFECTIVE_CUDACXX_VERSION:+:${EFFECTIVE_CUDACXX_VERSION}}|"
+		toolchain_data+="CUDAHOSTCXX=${EFFECTIVE_CUDAHOSTCXX_PATH:-}${EFFECTIVE_CUDAHOSTCXX_VERSION:+:${EFFECTIVE_CUDAHOSTCXX_VERSION}}|"
+	fi
+	fingerprint_data+="${toolchain_data}"
+
 	local cmake_version
 	cmake_version=$(cmake --version 2>/dev/null | head -1 | awk '{print $3}' || echo "unknown")
 	fingerprint_data+="${cmake_version}"
@@ -595,6 +839,87 @@ compute_build_fingerprint() {
 	BUILD_ID="${RESOLVED_COMMIT:0:8}-${PLATFORM_OS}-${PLATFORM_ARCH}-${SELECTED_BACKEND}-${BUILD_FINGERPRINT}"
 	info "Build ID: ${BUILD_ID}"
 	info "Build fingerprint: ${BUILD_FINGERPRINT}"
+}
+
+# ============================================================================
+# Build execution
+# ============================================================================
+toolchain_matches_cmake_cache() {
+	local build_dir="$1"
+	local cache_file="${build_dir}/CMakeCache.txt"
+
+	[[ -f "${cache_file}" ]] || return 1
+
+	# Extract CMake-detected compilers
+	local cache_cc cache_cxx cache_cuda_cc cache_cuda_host_cc
+	cache_cc=$(grep "^CMAKE_C_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cxx=$(grep "^CMAKE_CXX_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cuda_cc=$(grep "^CMAKE_CUDA_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cuda_host_cc=$(grep "^CMAKE_CUDA_HOST_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+
+	if [[ -n "${EFFECTIVE_CC_PATH:-}" && "${cache_cc}" != "${EFFECTIVE_CC_PATH}" ]]; then
+		return 1
+	fi
+
+	if [[ -n "${EFFECTIVE_CXX_PATH:-}" && "${cache_cxx}" != "${EFFECTIVE_CXX_PATH}" ]]; then
+		return 1
+	fi
+
+	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" && "${cache_cuda_cc}" != "${EFFECTIVE_CUDACXX_PATH}" ]]; then
+			return 1
+		fi
+		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" && "${cache_cuda_host_cc}" != "${EFFECTIVE_CUDAHOSTCXX_PATH}" ]]; then
+			return 1
+		fi
+	fi
+
+	return 0
+}
+
+verify_toolchain_match() {
+	local build_dir="$1"
+	local cache_file="${build_dir}/CMakeCache.txt"
+
+	if [[ ! -f "${cache_file}" ]]; then
+		die "CMake cache not found at ${cache_file}. Configuration may have failed."
+	fi
+
+	# Extract CMake-detected compilers
+	local cache_cc cache_cxx cache_cuda_cc cache_cuda_host_cc
+	cache_cc=$(grep "^CMAKE_C_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cxx=$(grep "^CMAKE_CXX_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cuda_cc=$(grep "^CMAKE_CUDA_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	cache_cuda_host_cc=$(grep "^CMAKE_CUDA_HOST_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+
+	local mismatch=false
+
+	if [[ -n "${EFFECTIVE_CC_PATH:-}" && "${cache_cc}" != "${EFFECTIVE_CC_PATH}" ]]; then
+		error "CMake C compiler mismatch: expected ${EFFECTIVE_CC_PATH}, got ${cache_cc}"
+		mismatch=true
+	fi
+
+	if [[ -n "${EFFECTIVE_CXX_PATH:-}" && "${cache_cxx}" != "${EFFECTIVE_CXX_PATH}" ]]; then
+		error "CMake C++ compiler mismatch: expected ${EFFECTIVE_CXX_PATH}, got ${cache_cxx}"
+		mismatch=true
+	fi
+
+	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" && "${cache_cuda_cc}" != "${EFFECTIVE_CUDACXX_PATH}" ]]; then
+			error "CMake CUDA compiler mismatch: expected ${EFFECTIVE_CUDACXX_PATH}, got ${cache_cuda_cc}"
+			mismatch=true
+		fi
+		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" && "${cache_cuda_host_cc}" != "${EFFECTIVE_CUDAHOSTCXX_PATH}" ]]; then
+			error "CMake CUDA host compiler mismatch: expected ${EFFECTIVE_CUDAHOSTCXX_PATH}, got ${cache_cuda_host_cc}"
+			mismatch=true
+		fi
+	fi
+
+	if [[ "${mismatch}" == "true" ]]; then
+		die "CMake configured with different toolchain than requested. Aborting build."
+	fi
+
+	info "CMake toolchain verification passed"
 }
 
 # ============================================================================
@@ -654,17 +979,23 @@ execute_build() {
 	info "Configuring with CMake..."
 	cmake -B "${build_dir}" "${BUILD_CMAKE_ARGS[@]}" "${SOURCE_DIR}" 2>&1 | tee -a "${LOG_FILE}"
 
+	verify_toolchain_match "${build_dir}"
+
 	info "Building with ${SELECTED_JOBS} jobs..."
 	cmake --build "${build_dir}" --config Release -- -j"${SELECTED_JOBS}" 2>&1 | tee -a "${LOG_FILE}"
 
-	# llama-server output path per upstream CMakeLists.txt: CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+	# Immediate binary validation (FIX-04)
 	local binary="${build_dir}/bin/llama-server"
-	if [[ ! -x "${binary}" ]]; then
+	if [[ ! -f "${binary}" ]]; then
 		binary="${build_dir}/llama-server"
 	fi
 
+	if [[ ! -f "${binary}" ]]; then
+		die "Build failed: llama-server executable not found in expected output locations in ${build_dir}"
+	fi
+
 	if [[ ! -x "${binary}" ]]; then
-		die "Build failed: llama-server not found or not executable in ${build_dir}/bin/ or ${build_dir}"
+		die "Build failed: llama-server produced but not executable: ${binary}"
 	fi
 
 	stage_release "${build_dir}"
@@ -674,6 +1005,11 @@ verify_existing_build() {
 	local build_dir="$1"
 	local metadata_file="${build_dir}/metadata.json"
 	local binary="${build_dir}/bin/llama-server"
+
+	# Do not reuse a configured build directory from a different toolchain.
+	if [[ -f "${build_dir}/CMakeCache.txt" ]] && ! toolchain_matches_cmake_cache "${build_dir}"; then
+		return 1
+	fi
 
 	if [[ -n "${RESOLVED_COMMIT:-}" && -f "${metadata_file}" && -x "${binary}" ]]; then
 		local stored_fingerprint
@@ -701,9 +1037,14 @@ verify_existing_build() {
 validate_build() {
 	local target_dir="$1"
 	local binary="${target_dir}/llama-server"
-	[[ ! -x "${binary}" ]] && binary="${target_dir}/bin/llama-server"
+	[[ ! -f "${binary}" ]] && binary="${target_dir}/bin/llama-server"
 
 	info "Validating build..."
+
+	if [[ ! -f "${binary}" ]]; then
+		error "Binary not found in ${target_dir}"
+		return 1
+	fi
 
 	if [[ ! -x "${binary}" ]]; then
 		error "Binary not executable: ${binary}"
@@ -715,7 +1056,6 @@ validate_build() {
 		return 1
 	fi
 	info "Version output: ${BINARY_VERSION_OUTPUT}"
-	BINARY_VERSION_OUTPUT="${BINARY_VERSION_OUTPUT}"
 
 	if ! "${binary}" --help >/dev/null 2>&1; then
 		error "llama-server --help failed"
@@ -732,10 +1072,14 @@ validate_build() {
 # ============================================================================
 # Release staging and publication
 # ============================================================================
+# Global state for publication safety
+STAGE_TEMP_DIR=""
+RELEASE_BACKUP_DIR=""
+
 stage_release() {
 	local build_dir="$1"
 	local release_dir="${RELEASES_DIR}/${BUILD_ID}"
-	local temp_dir="${RELEASES_DIR}/.tmp-${BUILD_ID}-$$"
+	STAGE_TEMP_DIR="${RELEASES_DIR}/.tmp-release-${BUILD_ID}-$$"
 
 	info "Staging release to ${release_dir}"
 
@@ -744,32 +1088,69 @@ stage_release() {
 		return
 	fi
 
-	mkdir -p "${temp_dir}"
+	rm -rf "${STAGE_TEMP_DIR}"
+	mkdir -p "${STAGE_TEMP_DIR}"
 
 	local binary_src="${build_dir}/bin/llama-server"
 	if [[ ! -f "${binary_src}" ]]; then
 		binary_src="${build_dir}/llama-server"
 	fi
 
-	cp "${binary_src}" "${temp_dir}/"
+	cp "${binary_src}" "${STAGE_TEMP_DIR}/"
 
 	# Validate before publishing
-	if ! validate_build "${temp_dir}"; then
+	if ! validate_build "${STAGE_TEMP_DIR}"; then
 		error "Validation failed. Release not published."
-		rm -rf "${temp_dir}"
+		rm -rf "${STAGE_TEMP_DIR}"
+		STAGE_TEMP_DIR=""
 		return 1
 	fi
 
-	generate_metadata "${temp_dir}/metadata.json"
+	generate_metadata "${STAGE_TEMP_DIR}/metadata.json"
 
-	if [[ -d "${release_dir}" && "${FORCE_BUILD}" == "false" ]]; then
-		error "Release directory already exists: ${release_dir}. Use --force to overwrite."
-		rm -rf "${temp_dir}"
-		return 1
+	# Safe publication (FIX-06)
+	if [[ -d "${release_dir}" ]]; then
+		if [[ "${FORCE_BUILD}" == "false" ]]; then
+			error "Release directory already exists: ${release_dir}. Use --force to overwrite."
+			rm -rf "${STAGE_TEMP_DIR}"
+			STAGE_TEMP_DIR=""
+			return 1
+		fi
+
+		# Preserve existing release by moving aside
+		RELEASE_BACKUP_DIR="${RELEASES_DIR}/.backup-release-${BUILD_ID}-$$"
+		rm -rf "${RELEASE_BACKUP_DIR}"
+		info "Preserving existing release at ${RELEASE_BACKUP_DIR}"
+		if ! mv "${release_dir}" "${RELEASE_BACKUP_DIR}" 2>/dev/null; then
+			error "Failed to preserve existing release. Aborting publication."
+			rm -rf "${STAGE_TEMP_DIR}"
+			STAGE_TEMP_DIR=""
+			return 1
+		fi
+
+		# Replacement is not atomic across macOS/Linux for non-empty directories;
+		# handle failure by restoring backup.
+		if ! mv "${STAGE_TEMP_DIR}" "${release_dir}" 2>/dev/null; then
+			error "Publication failed; restoring previous release."
+			mv "${RELEASE_BACKUP_DIR}" "${release_dir}" 2>/dev/null || warn "Manual restore required: mv ${RELEASE_BACKUP_DIR} ${release_dir}"
+			rm -rf "${STAGE_TEMP_DIR}"
+			STAGE_TEMP_DIR=""
+			return 1
+		fi
+
+		# Success; cleanup backup and temp
+		rm -rf "${RELEASE_BACKUP_DIR}"
+		RELEASE_BACKUP_DIR=""
+		STAGE_TEMP_DIR=""
+	else
+		if ! mv "${STAGE_TEMP_DIR}" "${release_dir}" 2>/dev/null; then
+			error "Publication failed."
+			rm -rf "${STAGE_TEMP_DIR}"
+			STAGE_TEMP_DIR=""
+			return 1
+		fi
+		STAGE_TEMP_DIR=""
 	fi
-
-	rm -rf "${release_dir}"
-	mv "${temp_dir}" "${release_dir}"
 
 	info "Release published to: ${release_dir}"
 }
@@ -793,6 +1174,14 @@ generate_metadata() {
 		--arg architecture "${PLATFORM_ARCH}" \
 		--arg backend "${SELECTED_BACKEND}" \
 		--arg compiler_version "${PLATFORM_COMPILER}" \
+		--arg cc_path "${EFFECTIVE_CC_PATH:-}" \
+		--arg cc_version "${EFFECTIVE_CC_VERSION:-}" \
+		--arg cxx_path "${EFFECTIVE_CXX_PATH:-}" \
+		--arg cxx_version "${EFFECTIVE_CXX_VERSION:-}" \
+		--arg cuda_compiler_path "${EFFECTIVE_CUDACXX_PATH:-}" \
+		--arg cuda_compiler_version "${EFFECTIVE_CUDACXX_VERSION:-}" \
+		--arg cuda_host_compiler_path "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" \
+		--arg cuda_host_compiler_version "${EFFECTIVE_CUDAHOSTCXX_VERSION:-}" \
 		--arg cmake_version "${cmake_version}" \
 		--argjson build_arguments "${build_args_json}" \
 		--arg build_configuration_fingerprint "${BUILD_FINGERPRINT}" \
@@ -809,6 +1198,14 @@ generate_metadata() {
 			architecture: $architecture,
 			backend: $backend,
 			compiler_version: $compiler_version,
+			cc_path: $cc_path,
+			cc_version: $cc_version,
+			cxx_path: $cxx_path,
+			cxx_version: $cxx_version,
+			cuda_compiler_path: $cuda_compiler_path,
+			cuda_compiler_version: $cuda_compiler_version,
+			cuda_host_compiler_path: $cuda_host_compiler_path,
+			cuda_host_compiler_version: $cuda_host_compiler_version,
 			cmake_version: $cmake_version,
 			build_arguments: $build_arguments,
 			build_configuration_fingerprint: $build_configuration_fingerprint,
@@ -822,46 +1219,66 @@ generate_metadata() {
 # ============================================================================
 # Locking mechanism
 # ============================================================================
+# ============================================================================
+# Locking mechanism (FIX-02)
+# ============================================================================
+LOCK_TOKEN=""
+LOCK_ACQUIRED=false
+
 acquire_lock() {
 	local lock_dir="${STATE_DIR}/locks"
 	mkdir -p "${lock_dir}"
 	LOCK_FILE="${lock_dir}/build.lock"
+
+	local host
+	host=$(uname -n 2>/dev/null || hostname 2>/dev/null || echo "unknown")
+	LOCK_TOKEN="$$-$(date +%s)-${RANDOM}"
 
 	local start_time
 	start_time=$(date +%s)
 
 	while true; do
 		if mkdir "${LOCK_FILE}" 2>/dev/null; then
-			echo "$$" >"${LOCK_FILE}/pid"
-			echo "$(date -u +%s)" >"${LOCK_FILE}/acquired"
-			info "Lock acquired: ${LOCK_FILE}"
+			local tmp_owner="${LOCK_FILE}/.owner-$$"
+			printf 'pid=%s\nhost=%s\ntoken=%s\nacquired=%s\n' \
+				"$$" "${host}" "${LOCK_TOKEN}" "$(date +%s)" >"${tmp_owner}" 2>/dev/null || {
+				rm -rf "${LOCK_FILE}"
+				die "Failed to record lock ownership metadata."
+			}
+			if ! mv "${tmp_owner}" "${LOCK_FILE}/owner" 2>/dev/null; then
+				rm -rf "${LOCK_FILE}"
+				die "Failed to finalize lock ownership metadata."
+			fi
+			LOCK_ACQUIRED=true
+			info "Lock acquired: ${LOCK_FILE} (owner PID $$)"
 			return 0
 		fi
 
-		if [[ -f "${LOCK_FILE}/pid" ]]; then
-			local lock_pid
-			lock_pid=$(cat "${LOCK_FILE}/pid" 2>/dev/null || echo "")
-			local lock_time
-			lock_time=$(cat "${LOCK_FILE}/acquired" 2>/dev/null || echo "0")
-			local current_time
-			current_time=$(date +%s)
-
-			if [[ -n "${lock_pid}" ]] && ! kill -0 "${lock_pid}" 2>/dev/null; then
-				warn "Stale lock detected (PID ${lock_pid} not running). Removing."
-				rm -rf "${LOCK_FILE}"
-				continue
+		# Inspect existing lock (never remove solely due to age or dead parent PID)
+		if [[ -f "${LOCK_FILE}/owner" ]]; then
+			local owner_pid owner_host owner_token
+			owner_pid=$(sed -n 's/^pid=//p' "${LOCK_FILE}/owner" 2>/dev/null | head -1)
+			owner_host=$(sed -n 's/^host=//p' "${LOCK_FILE}/owner" 2>/dev/null | head -1)
+			owner_token=$(sed -n 's/^token=//p' "${LOCK_FILE}/owner" 2>/dev/null | head -1)
+			# Check for missing or malformed metadata
+			if [[ -z "${owner_pid}" || -z "${owner_host}" || -z "${owner_token}" ]]; then
+				warn "Lock ownership metadata missing or malformed. Manual removal required if abandoned: rm -rf ${LOCK_FILE}"
+			elif [[ "${owner_host}" == "${host}" && -n "${owner_pid}" ]]; then
+				if kill -0 "${owner_pid}" 2>/dev/null; then
+					info "Lock held by live process PID ${owner_pid}. Waiting..."
+				else
+					warn "Lock owner PID ${owner_pid} is not running. Active locks never expire solely due to age or dead parent PID. Manual removal required if abandoned: rm -rf ${LOCK_FILE}"
+				fi
+			else
+				warn "Lock owned by host '${owner_host:-unknown}', PID '${owner_pid:-unknown}'. Manual removal required if abandoned: rm -rf ${LOCK_FILE}"
 			fi
-
-			if [[ $((current_time - lock_time)) -gt ${LOCK_TIMEOUT} ]]; then
-				warn "Lock timeout exceeded (${LOCK_TIMEOUT}s). Removing stale lock."
-				rm -rf "${LOCK_FILE}"
-				continue
-			fi
+		else
+			warn "Lock ownership metadata missing or malformed. Manual removal required if abandoned: rm -rf ${LOCK_FILE}"
 		fi
 
 		local elapsed=$(($(date +%s) - start_time))
-		if [[ ${elapsed} -gt ${LOCK_TIMEOUT} ]]; then
-			die "Could not acquire lock after ${LOCK_TIMEOUT}s. Another build may be in progress."
+		if [[ ${elapsed} -ge ${LOCK_TIMEOUT} ]]; then
+			die "Could not acquire lock after ${LOCK_TIMEOUT}s. Another build is in progress. If abandoned, remove manually: rm -rf ${LOCK_FILE}"
 		fi
 
 		sleep 1
@@ -869,17 +1286,38 @@ acquire_lock() {
 }
 
 release_lock() {
+	if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then
+		return 0
+	fi
 	if [[ -n "${LOCK_FILE:-}" && -d "${LOCK_FILE}" ]]; then
-		rm -rf "${LOCK_FILE}"
-		info "Lock released"
+		local stored_token=""
+		if [[ -f "${LOCK_FILE}/owner" ]]; then
+			stored_token=$(sed -n 's/^token=//p' "${LOCK_FILE}/owner" 2>/dev/null | head -1)
+		fi
+		if [[ "${stored_token}" == "${LOCK_TOKEN}" && -n "${LOCK_TOKEN}" ]]; then
+			rm -rf "${LOCK_FILE}"
+			LOCK_ACQUIRED=false
+			info "Lock released"
+		else
+			warn "Lock at ${LOCK_FILE} is not owned by this invocation; leaving in place."
+		fi
 	fi
 }
 
 cleanup() {
 	local exit_code=$?
 	release_lock
-	if [[ -n "${RELEASES_DIR:-}" && -n "${BUILD_ID:-}" ]]; then
-		find "${RELEASES_DIR}" -maxdepth 1 -name ".tmp-${BUILD_ID}-*" -type d -exec rm -rf {} + 2>/dev/null || true
+	if [[ -n "${RELEASE_BACKUP_DIR:-}" && -d "${RELEASE_BACKUP_DIR}" && -n "${RELEASES_DIR:-}" && -n "${BUILD_ID:-}" ]]; then
+		# If publication failed and backup exists, attempt restore
+		local target_dir="${RELEASES_DIR}/${BUILD_ID}"
+		if [[ ! -d "${target_dir}" ]]; then
+			mv "${RELEASE_BACKUP_DIR}" "${target_dir}" 2>/dev/null || true
+		fi
+		# Clear backup dir to prevent double-restore
+		RELEASE_BACKUP_DIR=""
+	fi
+	if [[ -n "${STAGE_TEMP_DIR:-}" && -d "${STAGE_TEMP_DIR}" ]]; then
+		rm -rf "${STAGE_TEMP_DIR}" 2>/dev/null || true
 	fi
 	exit ${exit_code}
 }
@@ -890,12 +1328,21 @@ trap cleanup EXIT INT TERM HUP
 # Dry run summary
 # ============================================================================
 dry_run_summary() {
+	local display_commit="${RESOLVED_COMMIT:-<requires network>}"
+	local display_tag="${RESOLVED_TAG:-<requires network>}"
+	if [[ "${display_commit}" == "COMMIT_SHA_PENDING" ]]; then
+		display_commit="<unresolved: requires network>"
+	fi
+	if [[ "${display_tag}" == "TAG_PENDING" ]]; then
+		display_tag="<unresolved: requires network>"
+	fi
+
 	info "=== DRY RUN SUMMARY ==="
 	info "Platform: ${PLATFORM_OS}/${PLATFORM_ARCH}"
 	info "Backend: ${SELECTED_BACKEND}"
 	info "Version selector: ${SELECTED_REF}"
-	info "Resolved commit: ${RESOLVED_COMMIT:-<requires network>}"
-	info "Resolved tag: ${RESOLVED_TAG:-<requires network>}"
+	info "Resolved commit: ${display_commit}"
+	info "Resolved tag: ${display_tag}"
 	info "Jobs: ${SELECTED_JOBS}"
 	info "Runtime home: ${RUNTIME_HOME}"
 	info "Source dir: ${SOURCE_DIR}"
@@ -903,6 +1350,12 @@ dry_run_summary() {
 	info "Releases dir: ${RELEASES_DIR}"
 	info "Logs dir: ${LOGS_DIR}"
 	info "State dir: ${STATE_DIR}"
+	info "Intended CC: ${EFFECTIVE_CC_PATH:-} (${EFFECTIVE_CC_VERSION:-})"
+	info "Intended CXX: ${EFFECTIVE_CXX_PATH:-} (${EFFECTIVE_CXX_VERSION:-})"
+	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		info "Intended CUDACXX: ${EFFECTIVE_CUDACXX_PATH:-} (${EFFECTIVE_CUDACXX_VERSION:-})"
+		info "Intended CUDAHOSTCXX: ${EFFECTIVE_CUDAHOSTCXX_PATH:-} (${EFFECTIVE_CUDAHOSTCXX_VERSION:-})"
+	fi
 	info "Build ID: ${BUILD_ID:-<requires version resolution>}"
 	info "Force: ${FORCE_BUILD}"
 	info "CMake args: ${BUILD_CMAKE_ARGS[*]:-<requires version resolution>}"
@@ -1190,4 +1643,7 @@ main() {
 	exit 0
 }
 
-main "$@"
+# Only run main when executed directly (not when sourced by tests)
+if [[ "${BASH_SOURCE[0]:-}" == "${0}" ]]; then
+	main "$@"
+fi
