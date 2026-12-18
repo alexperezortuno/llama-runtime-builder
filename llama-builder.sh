@@ -1067,6 +1067,41 @@ compute_build_fingerprint() {
 }
 
 # ============================================================================
+# CMake cache property extraction helper
+# ============================================================================
+# Extract a single property value from CMakeCache.txt.
+# Returns empty string if property is absent (not an error).
+# Preserves file access failures and malformed lines as errors.
+get_cmake_cache_property() {
+	local cache_file="$1"
+	local property_name="$2"
+
+	[[ -f "${cache_file}" ]] || {
+		error "CMake cache not found at ${cache_file}"
+		return 1
+	}
+
+	# Use awk to match exact property name and extract value after first '='
+	# Handles STRING, FILEPATH, and other cache entry types.
+	# Preserves spaces and embedded equals signs in the value.
+	awk -F'=' -v prop="${property_name}" '
+		$1 == prop || index($1, prop ":") == 1 {
+			# Reconstruct value from all fields after the first
+			for (i = 2; i <= NF; i++) {
+				if (i > 2) printf "=";
+				printf "%s", $i;
+			}
+			print "";
+			found = 1;
+			exit;
+		}
+		END {
+			if (!found) exit 0;
+		}
+	' "${cache_file}"
+}
+
+# ============================================================================
 # Build execution
 # ============================================================================
 toolchain_matches_cmake_cache() {
@@ -1075,12 +1110,10 @@ toolchain_matches_cmake_cache() {
 
 	[[ -f "${cache_file}" ]] || return 1
 
-	# Extract CMake-detected compilers
-	local cache_cc cache_cxx cache_cuda_cc cache_cuda_host_cc
-	cache_cc=$(grep "^CMAKE_C_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cxx=$(grep "^CMAKE_CXX_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cuda_cc=$(grep "^CMAKE_CUDA_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cuda_host_cc=$(grep "^CMAKE_CUDA_HOST_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	# Extract CMake-detected compilers (always required)
+	local cache_cc cache_cxx
+	cache_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_C_COMPILER") || return 1
+	cache_cxx=$(get_cmake_cache_property "${cache_file}" "CMAKE_CXX_COMPILER") || return 1
 
 	if [[ -n "${EFFECTIVE_CC_PATH:-}" && "${cache_cc}" != "${EFFECTIVE_CC_PATH}" ]]; then
 		return 1
@@ -1090,12 +1123,24 @@ toolchain_matches_cmake_cache() {
 		return 1
 	fi
 
+	# CUDA-specific validation only for CUDA backend
 	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		local cache_cuda_cc cache_cuda_host_cc
+		cache_cuda_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_CUDA_COMPILER") || return 1
+		cache_cuda_host_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_CUDA_HOST_COMPILER") || return 1
+
 		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" && "${cache_cuda_cc}" != "${EFFECTIVE_CUDACXX_PATH}" ]]; then
 			return 1
 		fi
 		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" && "${cache_cuda_host_cc}" != "${EFFECTIVE_CUDAHOSTCXX_PATH}" ]]; then
 			return 1
+		fi
+
+		# CUDA backend requires CUDA compiler properties to be present
+		[[ -n "${cache_cuda_cc}" ]] || return 1
+		# CUDA host compiler is required when explicitly requested
+		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" ]]; then
+			[[ -n "${cache_cuda_host_cc}" ]] || return 1
 		fi
 	fi
 
@@ -1110,32 +1155,55 @@ verify_toolchain_match() {
 		die "CMake cache not found at ${cache_file}. Configuration may have failed."
 	fi
 
-	# Extract CMake-detected compilers
-	local cache_cc cache_cxx cache_cuda_cc cache_cuda_host_cc
-	cache_cc=$(grep "^CMAKE_C_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cxx=$(grep "^CMAKE_CXX_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cuda_cc=$(grep "^CMAKE_CUDA_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
-	cache_cuda_host_cc=$(grep "^CMAKE_CUDA_HOST_COMPILER:" "${cache_file}" | cut -d'=' -f2- | head -1)
+	# Extract CMake-detected compilers (always required)
+	local cache_cc cache_cxx
+	cache_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_C_COMPILER") || die "Failed to read CMAKE_C_COMPILER from CMake cache"
+	cache_cxx=$(get_cmake_cache_property "${cache_file}" "CMAKE_CXX_COMPILER") || die "Failed to read CMAKE_CXX_COMPILER from CMake cache"
 
 	local mismatch=false
 
 	if [[ -n "${EFFECTIVE_CC_PATH:-}" && "${cache_cc}" != "${EFFECTIVE_CC_PATH}" ]]; then
-		error "CMake C compiler mismatch: expected ${EFFECTIVE_CC_PATH}, got ${cache_cc}"
+		error "CMake C compiler mismatch (backend=${SELECTED_BACKEND}): expected ${EFFECTIVE_CC_PATH}, got ${cache_cc:-<missing>}"
 		mismatch=true
 	fi
 
 	if [[ -n "${EFFECTIVE_CXX_PATH:-}" && "${cache_cxx}" != "${EFFECTIVE_CXX_PATH}" ]]; then
-		error "CMake C++ compiler mismatch: expected ${EFFECTIVE_CXX_PATH}, got ${cache_cxx}"
+		error "CMake C++ compiler mismatch (backend=${SELECTED_BACKEND}): expected ${EFFECTIVE_CXX_PATH}, got ${cache_cxx:-<missing>}"
 		mismatch=true
 	fi
 
+	# Reject missing required C/C++ compiler properties
+	if [[ -n "${EFFECTIVE_CC_PATH:-}" && -z "${cache_cc}" ]]; then
+		error "CMake C compiler property missing from cache (backend=${SELECTED_BACKEND}): expected ${EFFECTIVE_CC_PATH}"
+		mismatch=true
+	fi
+	if [[ -n "${EFFECTIVE_CXX_PATH:-}" && -z "${cache_cxx}" ]]; then
+		error "CMake C++ compiler property missing from cache (backend=${SELECTED_BACKEND}): expected ${EFFECTIVE_CXX_PATH}"
+		mismatch=true
+	fi
+
+	# CUDA-specific validation only for CUDA backend
 	if [[ "${SELECTED_BACKEND}" == "cuda" ]]; then
+		local cache_cuda_cc cache_cuda_host_cc
+		cache_cuda_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_CUDA_COMPILER") || die "Failed to read CMAKE_CUDA_COMPILER from CMake cache"
+		cache_cuda_host_cc=$(get_cmake_cache_property "${cache_file}" "CMAKE_CUDA_HOST_COMPILER") || die "Failed to read CMAKE_CUDA_HOST_COMPILER from CMake cache"
+
 		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" && "${cache_cuda_cc}" != "${EFFECTIVE_CUDACXX_PATH}" ]]; then
-			error "CMake CUDA compiler mismatch: expected ${EFFECTIVE_CUDACXX_PATH}, got ${cache_cuda_cc}"
+			error "CMake CUDA compiler mismatch: expected ${EFFECTIVE_CUDACXX_PATH}, got ${cache_cuda_cc:-<missing>}"
 			mismatch=true
 		fi
 		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" && "${cache_cuda_host_cc}" != "${EFFECTIVE_CUDAHOSTCXX_PATH}" ]]; then
-			error "CMake CUDA host compiler mismatch: expected ${EFFECTIVE_CUDAHOSTCXX_PATH}, got ${cache_cuda_host_cc}"
+			error "CMake CUDA host compiler mismatch: expected ${EFFECTIVE_CUDAHOSTCXX_PATH}, got ${cache_cuda_host_cc:-<missing>}"
+			mismatch=true
+		fi
+
+		# Reject missing required CUDA compiler properties
+		if [[ -n "${EFFECTIVE_CUDACXX_PATH:-}" && -z "${cache_cuda_cc}" ]]; then
+			error "CMake CUDA compiler property missing from cache: expected ${EFFECTIVE_CUDACXX_PATH}"
+			mismatch=true
+		fi
+		if [[ -n "${EFFECTIVE_CUDAHOSTCXX_PATH:-}" && -z "${cache_cuda_host_cc}" ]]; then
+			error "CMake CUDA host compiler property missing from cache: expected ${EFFECTIVE_CUDAHOSTCXX_PATH}"
 			mismatch=true
 		fi
 	fi
@@ -1144,7 +1212,8 @@ verify_toolchain_match() {
 		die "CMake configured with different toolchain than requested. Aborting build."
 	fi
 
-	info "CMake toolchain verification passed"
+	info "CMake toolchain verification passed (backend=${SELECTED_BACKEND})"
+	return 0
 }
 
 # ============================================================================
