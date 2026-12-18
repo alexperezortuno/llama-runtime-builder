@@ -1,0 +1,11 @@
+name: llama-runtime-builder
+version: 0.1.0
+targets: [opencode]
+dependencies:
+  apm:
+    - git: DietrichGebert/ponytail
+      skills:
+        - ponytail
+    - git: Juliusbrussee/caveman
+      skills:
+        - caveman
