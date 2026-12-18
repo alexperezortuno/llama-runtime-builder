@@ -245,118 +245,122 @@ EOF
 # Network handling tests (FIX-01)
 # ============================================================================
 
-@test "network: successful GitHub API response resolves latest release" {
+@test "network: successful git tag resolution resolves latest release" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
-                esac
-            done
-            echo "[{\"tag_name\":\"b100\",\"target_commitish\":\"d05926e610eaa78888e7ef07e34e8c2d3faa8a6c\",\"draft\":false,\"prerelease\":false,\"published_at\":\"2026-01-01T00:00:00Z\"}]" > "$out"
-            printf "200"
-            return 0
-        }
         git() {
             if [ "$1" = "ls-remote" ]; then
-                echo "1234567890abcdef1234567890abcdef12345678 refs/tags/b100"
-                return 0
+                local pattern="${4:-$3}"
+                case "$pattern" in
+                    *"refs/tags/b100")
+                        echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
+                        return 0
+                        ;;
+                    refs/tags/b100^{})
+                        echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"
+                        return 0
+                        ;;
+                    refs/tags/b*)
+                        echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
+                        echo "cccccccccccccccccccccccccccccccccccccccc refs/tags/b99"
+                        return 0
+                        ;;
+                esac
             fi
             return 0
         }
         resolve_latest_release
         [ "$RESOLVED_TAG" = "b100" ]
-        [ "$RESOLVED_COMMIT" = "1234567890abcdef1234567890abcdef12345678" ]
+        [ "$RESOLVED_COMMIT" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]
         [ "$SELECTED_VERSION" = "latest (b100)" ]
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Fetching latest release" ]]
+    [[ "$output" =~ "Resolving latest release from git tags" ]]
 }
 
 @test "network: connection timeout produces actionable error" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() { echo "Connection timed out" >&2; return 28; }
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                echo "Connection timed out" >&2
+                return 1
+            fi
+            return 0
+        }
         resolve_latest_release
     '
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "connection timed out" ]]
+    [[ "$output" =~ "Failed to list upstream tags" ]]
+    [[ "$output" =~ "Connection timed out" ]]
 }
 
 @test "network: transfer timeout produces actionable error" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() { echo "Operation timed out after 30000 milliseconds" >&2; return 28; }
-        resolve_latest_release
-    '
-    [ "$status" -eq 1 ]
-    [[ "$output" =~ "transfer timed out" ]]
-}
-
-@test "network: HTTP failure produces actionable error" {
-    run bash -c '
-        source "$LRB_SCRIPT"
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
-                esac
-            done
-            echo "Not Found" > "$out"
-            printf "404"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                echo "Operation timed out after 30000 milliseconds" >&2
+                return 1
+            fi
             return 0
         }
         resolve_latest_release
     '
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "HTTP failure (status 404)" ]]
+    [[ "$output" =~ "Operation timed out" ]]
 }
 
-@test "network: invalid JSON response produces actionable error" {
+@test "network: git failure produces actionable error" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
-                esac
-            done
-            echo "{not valid json" > "$out"
-            printf "200"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                echo "Connection refused" >&2
+                return 1
+            fi
             return 0
         }
         resolve_latest_release
     '
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "invalid JSON" ]]
+    [[ "$output" =~ "Failed to list upstream tags" ]]
+    [[ "$output" =~ "Connection refused" ]]
 }
 
-@test "network: empty release response produces actionable error" {
+@test "network: non-release tags are ignored" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                local pattern="${4:-$3}"
+                case "$pattern" in
+                    refs/tags/b*)
+                        echo "dddddddddddddddddddddddddddddddddddddddd refs/tags/master"
+                        echo "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee refs/tags/not-a-release"
+                        return 0
+                        ;;
                 esac
-            done
-            : > "$out"
-            printf "200"
+            fi
             return 0
         }
         resolve_latest_release
     '
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "empty response" ]]
+    [[ "$output" =~ "No b-prefixed release tags found" ]]
+}
+
+@test "network: empty tag response produces actionable error" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then return 0; fi
+            return 0
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "No b-prefixed release tags found" ]]
 }
 
 @test "network: empty commit API response fails resolution clearly" {
@@ -366,18 +370,6 @@ EOF
             if [ "$1" = "ls-remote" ]; then return 0; fi
             return 0
         }
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
-                esac
-            done
-            : > "$out"
-            printf "200"
-            return 0
-        }
         resolve_ref deadbeef
     '
     [ "$status" -eq 1 ]
@@ -385,25 +377,30 @@ EOF
     [[ "$output" =~ "Failed to resolve reference" ]]
 }
 
-@test "network: empty release array fails with actionable error" {
+@test "network: lightweight tag resolves to tag object SHA" {
     run bash -c '
         source "$LRB_SCRIPT"
-        curl() {
-            local out=""
-            while [ $# -gt 0 ]; do
-                case "$1" in
-                    -o) out="$2"; shift 2 ;;
-                    *) shift ;;
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                local pattern="${4:-$3}"
+                case "$pattern" in
+                    refs/tags/b200)
+                        echo "ffffffffffffffffffffffffffffffffffffffff refs/tags/b200"
+                        return 0
+                        ;;
+                    refs/tags/b*)
+                        echo "ffffffffffffffffffffffffffffffffffffffff refs/tags/b200"
+                        return 0
+                        ;;
                 esac
-            done
-            echo "[]" > "$out"
-            printf "200"
+            fi
             return 0
         }
         resolve_latest_release
+        [ "$RESOLVED_TAG" = "b200" ]
+        [ "$RESOLVED_COMMIT" = "ffffffffffffffffffffffffffffffffffffffff" ]
     '
-    [ "$status" -eq 1 ]
-    [[ "$output" =~ "No suitable release found" ]]
+    [ "$status" -eq 0 ]
 }
 
 # ============================================================================
@@ -1003,39 +1000,32 @@ EOF
     '
     [ "$status" -eq 0 ]
     [ "$(cat "${TEST_RUNTIME_HOME}/release.out")" = "b100|1234567890abcdef1234567890abcdef12345678" ]
-    grep -q "Fetching latest release" "${TEST_RUNTIME_HOME}/release.err"
+    grep -q "Resolving latest release from git tags" "${TEST_RUNTIME_HOME}/release.err"
 }
 
-@test "fix1: dry-run with GitHub API HTTP 403 clearly reports unresolved version information" {
+@test "fix1: dry-run with git failure clearly reports unresolved version information" {
     local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
     mkdir -p "${mock_bin}"
     cat > "${mock_bin}/git" <<'EOF'
 #!/bin/sh
+if [ "$1" = "ls-remote" ]; then
+    echo "fatal: Could not resolve host: github.com" >&2
+    exit 128
+fi
 exit 0
 EOF
     chmod +x "${mock_bin}/git"
 
+    # Make curl exit 0 just in case something still tries to use it
     cat > "${mock_bin}/curl" <<'EOF'
 #!/bin/sh
-out=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -o) out="$2"; shift 2 ;;
-        *) shift ;;
-    esac
-done
-if [ -n "$out" ]; then
-    echo "Forbidden" > "$out"
-fi
-printf '403'
 exit 0
 EOF
     chmod +x "${mock_bin}/curl"
 
     run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --dry-run --latest --backend cpu --output "${TEST_RUNTIME_HOME}"
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "HTTP failure (status 403)" ]]
-    [[ "$output" =~ "Could not resolve latest release" ]]
+    [[ "$output" =~ "Failed to list upstream tags" ]] || [[ "$output" =~ "Could not resolve latest release" ]]
     [[ "$output" =~ "unresolved" ]]
     [[ ! "$output" =~ "Build ID: COMMIT_SHA_PENDING" ]]
 }
@@ -1270,11 +1260,26 @@ EOF
 @test "fix2-12: dry-run with toolchain overrides remains non-mutating" {
     local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
     make_cli_mock_bin "${mock_bin}"
+    cat > "${mock_bin}/fake-cc" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "12.4.0"; else echo "gcc 12.4.0"; fi
+EOF
+    cat > "${mock_bin}/fake-cxx" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-dumpfullversion" ]; then echo "12.4.0"; else echo "g++ 12.4.0"; fi
+EOF
+    cat > "${mock_bin}/nvidia-smi" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+    chmod +x "${mock_bin}/fake-cc" "${mock_bin}/fake-cxx" "${mock_bin}/nvidia-smi"
     mkdir -p "${TEST_RUNTIME_HOME}/releases"
     echo "keep" > "${TEST_RUNTIME_HOME}/releases/sentinel"
-    run env PATH="${mock_bin}:${PATH}" CC=/usr/bin/gcc-12 CXX=/usr/bin/g++-12 bash "${LRB_SCRIPT}" --dry-run --latest --backend cpu --output "${TEST_RUNTIME_HOME}"
+    run env PATH="${mock_bin}:${PATH}" CC="${mock_bin}/fake-cc" CXX="${mock_bin}/fake-cxx" bash "${LRB_SCRIPT}" --dry-run --latest --backend cpu --output "${TEST_RUNTIME_HOME}"
     [ "$status" -eq 0 ]
     [ ! -d "${TEST_RUNTIME_HOME}/source" ]
+    [ ! -d "${TEST_RUNTIME_HOME}/builds" ]
+    [ ! -d "${TEST_RUNTIME_HOME}/logs" ]
     [ -f "${TEST_RUNTIME_HOME}/releases/sentinel" ]
 }
 
@@ -1283,7 +1288,7 @@ EOF
     mkdir -p "${mock_bin}"
     cat > "${mock_bin}/gcc" <<'EOF'
 #!/bin/sh
-echo "gcc (Ubuntu) 13.3.0"
+if [ "$1" = "-dumpfullversion" ]; then echo "13.3.0"; else echo "gcc (Ubuntu) 13.3.0"; fi
 EOF
     chmod +x "${mock_bin}/gcc"
     run bash -c '
