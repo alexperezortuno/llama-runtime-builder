@@ -1558,3 +1558,497 @@ EOF
     [ "$status" -eq 0 ]
     [[ ! "$output" =~ "unbound variable" ]]
 }
+
+# ============================================================================
+# LRB-001.FIX.4 Backend-Aware CMake Toolchain Verification Regression Tests
+# ============================================================================
+
+# Helper to create a mock CMakeCache.txt
+make_cmake_cache() {
+    local cache_file="$1"
+    shift
+    printf '%s\n' "$@" > "${cache_file}"
+}
+
+@test "fix4-01: Metal cache with only C and C++ compiler entries succeeds" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++" \
+        "GGML_METAL:BOOL=ON" \
+        "GGML_METAL_EMBED_LIBRARY:BOOL=ON" \
+        "GGML_NATIVE:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix4-02: CPU cache with only C and C++ compiler entries succeeds" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "GGML_CUDA:BOOL=OFF" \
+        "GGML_METAL:BOOL=OFF"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cpu
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix4-03: CUDA cache with C, C++, CUDA and CUDA host compiler entries succeeds" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER:FILEPATH=/usr/bin/nvcc" \
+        "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++" \
+        "GGML_CUDA:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        EFFECTIVE_CUDACXX_PATH="/usr/bin/nvcc"
+        EFFECTIVE_CUDAHOSTCXX_PATH="/usr/bin/g++"
+        toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix4-04: Metal verification without CUDA properties under set -euo pipefail succeeds" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "CMake toolchain verification passed (backend=metal)" ]]
+}
+
+@test "fix4-05: CPU verification without CUDA properties under set -euo pipefail succeeds" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "GGML_CUDA:BOOL=OFF"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cpu
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "CMake toolchain verification passed (backend=cpu)" ]]
+}
+
+@test "fix4-06: missing required C compiler property fails with diagnostic" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake C compiler property missing from cache" ]]
+    [[ "$output" =~ "backend=metal" ]]
+    [[ "$output" =~ "/usr/bin/clang" ]]
+}
+
+@test "fix4-07: missing required C++ compiler property fails with diagnostic" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake C++ compiler property missing from cache" ]]
+    [[ "$output" =~ "backend=metal" ]]
+    [[ "$output" =~ "/usr/bin/clang++" ]]
+}
+
+@test "fix4-08: missing required CUDA compiler property fails with diagnostic" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++" \
+        "GGML_CUDA:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        EFFECTIVE_CUDACXX_PATH="/usr/bin/nvcc"
+        EFFECTIVE_CUDAHOSTCXX_PATH="/usr/bin/g++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler property missing from cache" ]]
+    [[ "$output" =~ "/usr/bin/nvcc" ]]
+}
+
+@test "fix4-09: missing required CUDA host compiler property fails when requested" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER:FILEPATH=/usr/bin/nvcc" \
+        "GGML_CUDA:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        EFFECTIVE_CUDACXX_PATH="/usr/bin/nvcc"
+        EFFECTIVE_CUDAHOSTCXX_PATH="/usr/bin/g++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA host compiler property missing from cache" ]]
+    [[ "$output" =~ "/usr/bin/g++" ]]
+}
+
+@test "fix4-10: C and C++ compiler mismatches are rejected" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake C compiler mismatch" ]]
+    [[ "$output" =~ "CMake C++ compiler mismatch" ]]
+    [[ "$output" =~ "backend=metal" ]]
+}
+
+@test "fix4-11: CUDA compiler and CUDA host compiler mismatches are rejected" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER:FILEPATH=/usr/bin/nvcc" \
+        "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/clang++" \
+        "GGML_CUDA:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        EFFECTIVE_CUDACXX_PATH="/usr/bin/different-nvcc"
+        EFFECTIVE_CUDAHOSTCXX_PATH="/usr/bin/g++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler mismatch" ]]
+    [[ "$output" =~ "CMake CUDA host compiler mismatch" ]]
+}
+
+@test "fix4-12: missing or unreadable CMakeCache.txt fails with diagnostic" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}/nonexistent"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake cache not found" ]]
+}
+
+@test "fix4-13: STRING and FILEPATH cache entry types are both handled" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:STRING=/usr/bin/clang++" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix4-14: cache values containing spaces and equals signs are preserved" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang with spaces" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++=with=equals" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang with spaces"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++=with=equals"
+        toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix4-15: both verification functions apply consistent backend-aware rules" {
+    local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++" \
+        "GGML_METAL:BOOL=ON"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        # Both should succeed
+        toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
+        verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+# Test that mocked Metal build reaches cmake --build invocation
+@test "fix4-16: mocked Metal build reaches cmake --build invocation" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=macos
+        PLATFORM_ARCH=arm64
+        PLATFORM_COMPILER="Apple Clang 21.0.0"
+        SELECTED_BACKEND=metal
+        SELECTED_JOBS=2
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        RESOLVED_COMMIT=3ea58b123c87a5a9f414fd9cd7476092655e6b8f
+        RESOLVED_TAG=b13448
+        REQUESTED_REFERENCE=latest
+        BUILD_FINGERPRINT=f9c5940dd07b27dc
+        BUILD_ID=test-build
+        BUILD_CMAKE_ARGS=(-DGGML_METAL=ON)
+        FORCE_BUILD=false
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "cmake version 4.5.0"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2"
+                printf "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang\nCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++\nGGML_METAL:BOOL=ON\n" > "$2/CMakeCache.txt"
+                return 0
+            fi
+            if [ "$1" = "--build" ]; then
+                echo "MOCK BUILD EXECUTED"
+                mkdir -p "$2/bin"
+                cat > "$2/bin/llama-server" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then echo "llama-server test"; exit 0; fi
+if [ "\$1" = "--help" ]; then echo "usage"; exit 0; fi
+exit 0
+EOF
+                chmod +x "$2/bin/llama-server"
+                return 0
+            fi
+            return 1
+        }
+        acquire_lock
+        execute_build
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "MOCK BUILD EXECUTED" ]]
+    [[ "$output" =~ "CMake toolchain verification passed (backend=metal)" ]]
+    [ -d "${TEST_RUNTIME_HOME}/releases/test-build" ]
+    [ -f "${TEST_RUNTIME_HOME}/releases/test-build/llama-server" ]
+}
+
+# Test that mocked CPU build reaches cmake --build invocation
+@test "fix4-17: mocked CPU build reaches cmake --build invocation" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        PLATFORM_COMPILER="GCC 13.3.0"
+        SELECTED_BACKEND=cpu
+        SELECTED_JOBS=2
+        EFFECTIVE_CC_PATH="/usr/bin/gcc"
+        EFFECTIVE_CXX_PATH="/usr/bin/g++"
+        RESOLVED_COMMIT=d05926e610eaa78888e7ef07e34e8c2d3faa8a6c
+        RESOLVED_TAG=b100
+        REQUESTED_REFERENCE=latest
+        BUILD_FINGERPRINT=abc12345
+        BUILD_ID=test-build-cpu
+        BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF)
+        FORCE_BUILD=false
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "cmake version 3.28.3"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2"
+                printf "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc\nCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++\nGGML_CUDA:BOOL=OFF\n" > "$2/CMakeCache.txt"
+                return 0
+            fi
+            if [ "$1" = "--build" ]; then
+                echo "MOCK BUILD EXECUTED"
+                mkdir -p "$2/bin"
+                cat > "$2/bin/llama-server" <<EOF
+#!/bin/sh
+if [ "\$1" = "--version" ]; then echo "llama-server test"; exit 0; fi
+if [ "\$1" = "--help" ]; then echo "usage"; exit 0; fi
+exit 0
+EOF
+                chmod +x "$2/bin/llama-server"
+                return 0
+            fi
+            return 1
+        }
+        acquire_lock
+        execute_build
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "MOCK BUILD EXECUTED" ]]
+    [[ "$output" =~ "CMake toolchain verification passed (backend=cpu)" ]]
+    [ -d "${TEST_RUNTIME_HOME}/releases/test-build-cpu" ]
+}
+
+# Test that failed verification prevents compilation and publication
+@test "fix4-18: failed verification prevents compilation and publication" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=macos
+        PLATFORM_ARCH=arm64
+        SELECTED_BACKEND=metal
+        SELECTED_JOBS=2
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        RESOLVED_COMMIT=3ea58b123c87a5a9f414fd9cd7476092655e6b8f
+        BUILD_ID=test-fail
+        BUILD_CMAKE_ARGS=()
+        FORCE_BUILD=false
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "cmake version 4.5.0"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2"
+                printf "CMAKE_C_COMPILER:FILEPATH=/usr/bin/different-clang\nCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++\n" > "$2/CMakeCache.txt"
+                return 0
+            fi
+            if [ "$1" = "--build" ]; then
+                echo "ERROR: SHOULD NOT BE CALLED"
+                return 0
+            fi
+            return 1
+        }
+        acquire_lock
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake C compiler mismatch" ]]
+    [[ "$output" =~ "Aborting build" ]]
+    [[ ! "$output" =~ "SHOULD NOT BE CALLED" ]]
+    [ ! -d "${TEST_RUNTIME_HOME}/releases/test-fail" ]
+}
+
+# Test that lock cleanup follows verification failure
+@test "fix4-19: lock cleanup following verification failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=macos
+        PLATFORM_ARCH=arm64
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH="/usr/bin/clang"
+        EFFECTIVE_CXX_PATH="/usr/bin/clang++"
+        RESOLVED_COMMIT=3ea58b123c87a5a9f414fd9cd7476092655e6b8f
+        BUILD_ID=test-lock-cleanup
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "4.5.0"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2"
+                printf "CMAKE_C_COMPILER:FILEPATH=/usr/bin/wrong\n" > "$2/CMakeCache.txt"
+                return 0
+            fi
+            return 0
+        }
+        acquire_lock
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    [ ! -d "${TEST_RUNTIME_HOME}/state/locks/build.lock" ]
+}
