@@ -1,0 +1,24 @@
+# Build artifacts
+site/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IntelliJ project files
+.idea/
+.vscode/
+*.iml
+.opencode
+.agents
+.apm-local
+.gitattributes
+out/
+gen/
+
+# Test artifacts
+/tmp/lrb-*
+
+
+# APM dependencies
+apm_modules/
