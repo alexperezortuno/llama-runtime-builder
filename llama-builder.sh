@@ -18,6 +18,17 @@ readonly DEFAULT_JOBS
 LOCK_TIMEOUT="${LLAMA_LOCK_TIMEOUT:-300}"
 readonly BUILD_SCHEMA_VERSION="1"
 
+# Network and timeout defaults
+GIT_TIMEOUT="${GIT_TIMEOUT:-60}"
+GIT_RETRY="${GIT_RETRY:-3}"
+HTTP_CONNECT_TIMEOUT="${HTTP_CONNECT_TIMEOUT:-10}"
+HTTP_MAX_TIME="${HTTP_MAX_TIME:-30}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+
+# Release provider defaults (FIX.5.C amendment)
+readonly DEFAULT_RELEASE_PROVIDER="git"
+readonly GITHUB_LATEST_RELEASE_URL="https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+
 # ============================================================================
 # Global state
 # ============================================================================
@@ -57,6 +68,8 @@ EFFECTIVE_CUDAHOSTCXX_PATH=""
 EFFECTIVE_CUDAHOSTCXX_VERSION=""
 GIT_REMOTE_ERROR=""
 SOURCE_REPO_PREPARED=false
+RELEASE_PROVIDER=""
+RELEASE_PROVIDER_CLI=""
 
 # ============================================================================
 # Utility functions
@@ -96,22 +109,240 @@ sha256_file() {
 }
 
 # ============================================================================
-# Version resolution helpers
+# Bounded network execution helpers (DEF-005, FIX-07)
 # ============================================================================
-latest_release_has_sha() {
-	local tag="$1"
-	local sha
-	sha=$(git ls-remote "${UPSTREAM_REPO}" "refs/tags/${tag}" 2>/dev/null | awk '{print $1}')
-	if [[ -n "${sha}" ]]; then
-		# If annotated tag (peeled commit exists), get the peeled commit
-		local peeled
-		peeled=$(git ls-remote "${UPSTREAM_REPO}" "refs/tags/${tag}^{}" 2>/dev/null | awk '{print $1}')
-		if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
-			echo "${peeled}"
-		else
-			echo "${sha}"
+# Portable bounded execution: prefer GNU timeout (Linux) or gtimeout (macOS
+# coreutils). When neither is available, use a minimal Bash watchdog fallback.
+# Shell function commands (used by tests) use the watchful fallback so mocks
+# remain visible. No process-group termination is performed.
+run_with_timeout() {
+	local timeout_sec="$1"
+	shift
+
+	if [[ "$(type -t "$1" 2>/dev/null || true)" == "function" ]]; then
+		:
+	elif have_cmd timeout; then
+		timeout "${timeout_sec}" "$@"
+		return $?
+	elif have_cmd gtimeout; then
+		gtimeout "${timeout_sec}" "$@"
+		return $?
+	fi
+
+	local out_file err_file rc=0
+	out_file=$(mktemp)
+	err_file=$(mktemp)
+	"$@" >"${out_file}" 2>"${err_file}" &
+	local pid=$!
+	local elapsed=0
+	while kill -0 "${pid}" 2>/dev/null; do
+		if [[ ${elapsed} -ge ${timeout_sec} ]]; then
+			if have_cmd pkill; then pkill -TERM -P "${pid}" 2>/dev/null || true; fi
+			kill -TERM "${pid}" 2>/dev/null || true
+			local grace=0
+			while kill -0 "${pid}" 2>/dev/null && [[ ${grace} -lt 2 ]]; do
+				sleep 1
+				grace=$((grace + 1))
+			done
+			if kill -0 "${pid}" 2>/dev/null; then
+				if have_cmd pkill; then pkill -KILL -P "${pid}" 2>/dev/null || true; fi
+				kill -KILL "${pid}" 2>/dev/null || true
+			fi
+			wait "${pid}" 2>/dev/null || true
+			rc=124
+			break
+		fi
+		sleep 1
+		elapsed=$((elapsed + 1))
+	done
+	if [[ ${rc} -ne 124 ]]; then
+		wait "${pid}" 2>/dev/null || rc=$?
+	fi
+	cat "${out_file}"
+	cat "${err_file}" >&2
+	rm -f "${out_file}" "${err_file}"
+	return ${rc}
+}
+
+is_transient_network_error() {
+	local rc="$1"
+	local err_text="${2:-}"
+	if [[ ${rc} -eq 124 || ${rc} -eq 137 ]]; then
+		return 0
+	fi
+	if printf '%s\n' "${err_text}" | grep -qiE 'timed out|timeout|could not resolve host|temporary failure in name resolution|connection refused|connection reset|network is unreachable|no route to host|early eof|remote end hung up|rpc failed|broken pipe|http 50[234]|502 bad gateway|503 service|504 gateway'; then
+		return 0
+	fi
+	return 1
+}
+
+# Run a git network operation with timeout and limited transient retries.
+# Stdout is preserved verbatim for machine-readable callers.
+run_git_network() {
+	local desc="$1"
+	shift
+	local max_attempts="${GIT_RETRY:-3}"
+	if [[ ! "${max_attempts}" =~ ^[0-9]+$ ]] || [[ ${max_attempts} -lt 1 ]]; then
+		max_attempts=1
+	fi
+	local timeout_sec="${GIT_TIMEOUT:-60}"
+	local retry_delay="${GIT_RETRY_DELAY:-1}"
+	local attempt=1 delay="${retry_delay}"
+
+	while [[ ${attempt} -le ${max_attempts} ]]; do
+		local out_file err_file rc=0 err_text
+		out_file=$(mktemp)
+		err_file=$(mktemp)
+		(
+			export GIT_TERMINAL_PROMPT=0
+			export GIT_ASKPASS=true
+			export SSH_ASKPASS=true
+			run_with_timeout "${timeout_sec}" git "$@"
+		) >"${out_file}" 2>"${err_file}" || rc=$?
+
+		if [[ ${rc} -eq 0 ]]; then
+			cat "${out_file}"
+			if [[ -s "${err_file}" ]]; then cat "${err_file}" >&2; fi
+			rm -f "${out_file}" "${err_file}"
+			return 0
+		fi
+
+		err_text=$(cat "${err_file}" 2>/dev/null || true)
+		if is_transient_network_error "${rc}" "${err_text}" && [[ ${attempt} -lt ${max_attempts} ]]; then
+			warn "Transient network failure during ${desc} (attempt ${attempt}/${max_attempts}): ${err_text:-exit ${rc}}. Retrying in ${delay}s."
+			rm -f "${out_file}" "${err_file}"
+			if [[ ${delay} -gt 0 ]]; then sleep "${delay}"; fi
+			delay=$((delay * 2))
+			attempt=$((attempt + 1))
+			continue
+		fi
+		cat "${out_file}"
+		if [[ -n "${err_text}" ]]; then printf '%s\n' "${err_text}" >&2; fi
+		rm -f "${out_file}" "${err_file}"
+		return ${rc}
+	done
+	return 1
+}
+
+# Run a bounded git network operation with output logged to stderr and LOG_FILE.
+run_network_git_logged() {
+	local desc="$1"
+	shift
+	local out_file err_file rc=0
+	out_file=$(mktemp)
+	err_file=$(mktemp)
+	run_git_network "${desc}" "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	if [[ -n "${LOG_FILE:-}" && -f "${LOG_FILE}" ]]; then
+		{
+			cat "${out_file}"
+			cat "${err_file}"
+		} | tee -a "${LOG_FILE}" >&2 || true
+	else
+		cat "${out_file}" >&2 || true
+		cat "${err_file}" >&2 || true
+	fi
+	rm -f "${out_file}" "${err_file}"
+	return ${rc}
+}
+
+# Query remote refs with bounded execution. Sets REMOTE_LS_OUT and, on
+# transport failure, GIT_REMOTE_ERROR. Returns 0 on success, 2 on transport failure.
+remote_ls_remote() {
+	local pattern="${1:-}"
+	REMOTE_LS_OUT=""
+	GIT_REMOTE_ERROR=""
+	local err_file out rc=0
+	err_file=$(mktemp)
+	if out=$(run_git_network "git ls-remote ${pattern:-<all refs>}" ls-remote "${UPSTREAM_REPO}" "${pattern}" 2>"${err_file}"); then
+		REMOTE_LS_OUT="${out}"
+		if [[ -s "${err_file}" ]]; then cat "${err_file}" >&2; fi
+		rm -f "${err_file}"
+		return 0
+	else
+		rc=$?
+		GIT_REMOTE_ERROR=$(cat "${err_file}" 2>/dev/null || true)
+		rm -f "${err_file}"
+		if [[ -z "${GIT_REMOTE_ERROR}" ]]; then
+			GIT_REMOTE_ERROR="git ls-remote failed for pattern '${pattern:-<all refs>}' (exit ${rc})"
+		fi
+		if [[ -n "${GIT_ERROR_FILE:-}" ]]; then
+			printf '%s\n' "${GIT_REMOTE_ERROR}" >>"${GIT_ERROR_FILE}"
+		fi
+		return 2
+	fi
+}
+
+# Verify that the exact requested SHA exists locally as a commit object.
+# Returns 0 verified exact commit, 1 missing/unverifiable, 2 non-commit object.
+verify_local_commit_exact() {
+	local sha="$1"
+	local resolved type
+	resolved=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
+	if [[ "${resolved}" != "${sha}" ]]; then
+		if [[ -d "${SOURCE_DIR}/.git" ]]; then
+			type=$(git -C "${SOURCE_DIR}" cat-file -t "${sha}" 2>/dev/null || true)
+			if [[ -n "${type}" && "${type}" != "commit" ]]; then
+				return 2
+			fi
+		fi
+		return 1
+	fi
+	if [[ -d "${SOURCE_DIR}/.git" ]]; then
+		type=$(git -C "${SOURCE_DIR}" cat-file -t "${sha}" 2>/dev/null || true)
+		if [[ -n "${type}" && "${type}" != "commit" ]]; then
+			return 2
 		fi
 	fi
+	return 0
+}
+
+# Inspect read-only remote advertised refs for an exact commit SHA.
+# Returns 0 if advertised as a commit-like object, 2 if the SHA is only an
+# unpeeled annotated tag object, 3 on transport failure, 1 if absent.
+remote_sha_advertised() {
+	local sha="$1"
+	remote_ls_remote "" || return 3
+	local classification
+	classification=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v target="${sha}" '
+		NF >= 2 {
+			n++
+			shas[n] = $1
+			refs[n] = $2
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				if (refs[i] ~ /\^\{\}$/) {
+					base = refs[i]
+					sub(/\^\{\}$/, "", base)
+					has_peeled[base] = 1
+					peeled_sha[base] = shas[i]
+				}
+			}
+			advertised = 0
+			tag_object = 0
+			for (i = 1; i <= n; i++) {
+				if (shas[i] != target) continue
+				if (refs[i] ~ /\^\{\}$/) {
+					advertised = 1
+				} else if (refs[i] ~ /^refs\/tags\//) {
+					if (has_peeled[refs[i]] && peeled_sha[refs[i]] != target) {
+						tag_object = 1
+					} else {
+						advertised = 1
+					}
+				} else {
+					advertised = 1
+				}
+			}
+			if (advertised) print "advertised"
+			else if (tag_object) print "tag_object"
+		}
+	')
+	case "${classification}" in
+	advertised) return 0 ;;
+	tag_object) return 2 ;;
+	*) return 1 ;;
+	esac
 }
 
 # ============================================================================
@@ -290,6 +521,10 @@ validate_dependencies() {
 		fi
 	done
 
+	if [[ "${RELEASE_PROVIDER:-${LLAMA_RELEASE_PROVIDER:-${DEFAULT_RELEASE_PROVIDER}}}" == "github" ]] && ! have_cmd curl; then
+		missing_mandatory+=("curl")
+	fi
+
 	# Compiler checks
 	if [[ "${PLATFORM_OS}" == "macos" ]]; then
 		if [[ -z "${EFFECTIVE_CC_PATH:-}" ]]; then missing_mandatory+=("clang (via CC)"); fi
@@ -358,6 +593,10 @@ provide_install_hints() {
 		ninja)
 			[[ "${os}" == "macos" ]] && info "  ninja: brew install ninja"
 			[[ "${os}" == "linux" ]] && info "  ninja: sudo apt install ninja-build"
+			;;
+		curl)
+			[[ "${os}" == "macos" ]] && info "  curl: brew install curl"
+			[[ "${os}" == "linux" ]] && info "  curl: sudo apt install curl"
 			;;
 		"sha256sum (or shasum)")
 			[[ "${os}" == "macos" ]] && info "  sha256sum: brew install coreutils"
@@ -440,34 +679,49 @@ resolve_version() {
 	fi
 }
 
+# Resolve the latest release using the selected provider. Applies only to --latest.
 resolve_latest_release() {
-	info "Resolving latest release from git tags..."
-	local tag remote_out err_file err_msg
+	local provider="${RELEASE_PROVIDER:-${LLAMA_RELEASE_PROVIDER:-${DEFAULT_RELEASE_PROVIDER}}}"
+	case "${provider}" in
+	git) resolve_latest_release_git ;;
+	github) resolve_latest_release_github ;;
+	*)
+		error "Invalid release provider: '${provider}'. Must be git or github."
+		return 1
+		;;
+	esac
+}
 
-	err_file=$(mktemp)
-	if ! remote_out=$(git ls-remote --tags "${UPSTREAM_REPO}" 'refs/tags/b*' 2>"${err_file}"); then
-		err_msg=$(cat "${err_file}" 2>/dev/null || echo "git ls-remote failed")
-		rm -f "${err_file}"
-		error "Failed to list upstream tags: ${err_msg}"
+# Default provider: highest numeric bNNNN tag advertised by upstream Git refs.
+# Read-only and bounded; requires no REST API, token, or curl. Git tags do not
+# expose GitHub draft or prerelease metadata, so this is the highest numeric
+# tag, not necessarily the latest official GitHub release.
+resolve_latest_release_git() {
+	info "Resolving latest release from git tags (provider: git)..."
+	if ! remote_ls_remote "refs/tags/b*"; then
+		error "Failed to list upstream tags: ${GIT_REMOTE_ERROR}"
 		return 1
 	fi
-	rm -f "${err_file}"
 
-	tag=$(printf '%s\n' "${remote_out}" | awk '
+	local tag
+	tag=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk '
 		$2 ~ /^refs\/tags\/b[0-9]+$/ {
-			n = substr($2, 12) + 0
-			if (n > max) { max = n; num = substr($2, 12) }
+			suffix = substr($2, 12)
+			number = suffix + 0
+			if (number > max) {
+				max = number
+				best = suffix
+			}
 		}
-		END { if (num != "") print "b" num }
+		END { if (best != "") print "b" best }
 	')
-
 	if [[ -z "${tag}" ]]; then
 		error "No b-prefixed release tags found in upstream repository."
 		return 1
 	fi
 
 	RESOLVED_TAG="${tag}"
-	RESOLVED_COMMIT=$(latest_release_has_sha "${RESOLVED_TAG}")
+	RESOLVED_COMMIT=$(latest_release_has_sha "${RESOLVED_TAG}" || true)
 	if [[ -z "${RESOLVED_COMMIT}" ]]; then
 		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
 		return 1
@@ -477,12 +731,92 @@ resolve_latest_release() {
 	return 0
 }
 
+# Optional provider: GitHub releases/latest REST API. Requires curl. Never
+# silently falls back to the Git provider when explicitly selected.
+resolve_latest_release_github() {
+	info "Resolving latest release from GitHub API (provider: github)..."
+	if ! have_cmd curl; then
+		error "Release provider 'github' requires curl. Install curl or use the default provider: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	local body_file http_status rc=0 api_message tag draft prerelease
+	local curl_args
+	body_file=$(mktemp)
+	curl_args=(-sS -o "${body_file}" -w '%{http_code}'
+		-H "Accept: application/vnd.github+json"
+		--connect-timeout "${HTTP_CONNECT_TIMEOUT:-10}"
+		--max-time "${HTTP_MAX_TIME:-30}")
+	if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+		curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+	fi
+
+	http_status=$(curl "${curl_args[@]}" "${GITHUB_LATEST_RELEASE_URL}" 2>/dev/null) || rc=$?
+	if [[ ${rc} -ne 0 ]]; then
+		rm -f "${body_file}"
+		error "Failed to fetch latest release from GitHub API (transport error, exit ${rc}). Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	if [[ "${http_status}" == "403" || "${http_status}" == "429" ]]; then
+		api_message=$(jq -r '.message // empty' "${body_file}" 2>/dev/null || true)
+		rm -f "${body_file}"
+		error "GitHub API rate limit or access restriction (HTTP ${http_status})${api_message:+: ${api_message}}. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	if [[ "${http_status}" != "200" ]]; then
+		rm -f "${body_file}"
+		error "GitHub API returned HTTP ${http_status} for releases/latest. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	if ! jq -e . "${body_file}" >/dev/null 2>&1; then
+		rm -f "${body_file}"
+		error "Malformed JSON response from GitHub API. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	tag=$(jq -r '.tag_name // empty' "${body_file}" 2>/dev/null || true)
+	draft=$(jq -r '.draft // false' "${body_file}" 2>/dev/null || true)
+	prerelease=$(jq -r '.prerelease // false' "${body_file}" 2>/dev/null || true)
+	rm -f "${body_file}"
+
+	if [[ "${draft}" == "true" || "${prerelease}" == "true" ]]; then
+		error "GitHub latest release '${tag}' is a draft or prerelease; refusing. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+	if [[ ! "${tag}" =~ ^b[0-9]+$ ]]; then
+		error "GitHub API returned an invalid release tag_name '${tag}'. Expected a bNNNN tag. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	RESOLVED_TAG="${tag}"
+	RESOLVED_COMMIT=$(latest_release_has_sha "${RESOLVED_TAG}" || true)
+	if [[ -z "${RESOLVED_COMMIT}" ]]; then
+		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
+		return 1
+	fi
+
+	SELECTED_VERSION="latest (${RESOLVED_TAG})"
+	return 0
+}
+
+# Shared tag-to-commit resolution (lightweight and annotated tags).
+latest_release_has_sha() {
+	resolve_tag_ref "$1"
+}
+
 resolve_nightly() {
 	info "Resolving nightly (default branch HEAD)..."
+	if ! remote_ls_remote "HEAD"; then
+		error "Failed to resolve default branch HEAD: ${GIT_REMOTE_ERROR}"
+		return 1
+	fi
 	local commit
-	commit=$(git ls-remote "${UPSTREAM_REPO}" HEAD 2>/dev/null | awk '{print $1}')
+	commit=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
 	if [[ -z "${commit}" ]]; then
-		error "Failed to resolve default branch HEAD."
+		error "Failed to resolve default branch HEAD (empty response)."
 		return 1
 	fi
 	RESOLVED_COMMIT="${commit}"
@@ -493,14 +827,39 @@ resolve_nightly() {
 
 resolve_ref() {
 	local ref="$1"
-	info "Resolving explicit reference: ${ref}"
+	local stripped="${ref}"
+	local qualified_tag=false qualified_branch=false
+	case "${ref}" in
+	refs/tags/*)
+		qualified_tag=true
+		stripped="${ref#refs/tags/}"
+		;;
+	refs/heads/*)
+		qualified_branch=true
+		stripped="${ref#refs/heads/}"
+		;;
+	esac
 
+	info "Resolving explicit reference: ${ref}"
 	GIT_REMOTE_ERROR=""
 
-	# Resolve both tag and branch first so collisions are explicit.
-	local tag_commit branch_commit
-	tag_commit=$(resolve_tag_ref "${ref}" || true)
-	branch_commit=$(resolve_branch_ref "${ref}" || true)
+	# Capture network failures across subshells (GIT_ERROR_FILE).
+	local err_file tag_commit branch_commit
+	err_file=$(mktemp)
+	if [[ "${qualified_branch}" == "true" ]]; then
+		tag_commit=""
+		branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}" || true)
+	else
+		tag_commit=$(GIT_ERROR_FILE="${err_file}" resolve_tag_ref "${stripped}" || true)
+		branch_commit=""
+		if [[ "${qualified_tag}" != "true" ]]; then
+			branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}" || true)
+		fi
+	fi
+	if [[ -s "${err_file}" ]]; then
+		GIT_REMOTE_ERROR=$(cat "${err_file}")
+	fi
+	rm -f "${err_file}"
 
 	if [[ -n "${tag_commit}" && -n "${branch_commit}" ]]; then
 		error "Ambiguous reference '${ref}': exists as both a branch and a tag. Use an explicit ref (refs/heads/${ref} or refs/tags/${ref}) or a commit SHA."
@@ -509,14 +868,14 @@ resolve_ref() {
 
 	if [[ -n "${tag_commit}" ]]; then
 		RESOLVED_COMMIT="${tag_commit}"
-		RESOLVED_TAG="${ref}"
+		RESOLVED_TAG="${stripped}"
 		SELECTED_VERSION="ref (${ref})"
 		return 0
 	fi
 
 	if [[ -n "${branch_commit}" ]]; then
 		RESOLVED_COMMIT="${branch_commit}"
-		RESOLVED_TAG="${ref}"
+		RESOLVED_TAG=""
 		SELECTED_VERSION="ref (${ref})"
 		return 0
 	fi
@@ -527,7 +886,7 @@ resolve_ref() {
 		commit=$(resolve_commit_sha "${ref}" || true)
 		if [[ -n "${commit}" ]]; then
 			RESOLVED_COMMIT="${commit}"
-			RESOLVED_TAG="${ref}"
+			RESOLVED_TAG="" # Explicit SHA has no associated release tag unless resolved via one
 			SELECTED_VERSION="ref (${ref})"
 			return 0
 		fi
@@ -542,50 +901,41 @@ resolve_ref() {
 	return 1
 }
 
-# Query a remote ref with bounded network behavior.
-remote_ls_remote() {
-	local pattern="$1"
-	local out
-	if ! out=$(git ls-remote "${UPSTREAM_REPO}" "${pattern}" 2>/dev/null); then
-		GIT_REMOTE_ERROR="git ls-remote failed for ${pattern}"
-		return 1
-	fi
-	printf '%s\n' "${out}"
-}
-
-# Resolve tag reference (lightweight or annotated) using git ls-remote
+# Resolve tag reference (lightweight or annotated) using remote_ls_remote
 resolve_tag_ref() {
 	local tag="$1"
-	local out sha
-
-	out=$(remote_ls_remote "refs/tags/${tag}" || true)
-	sha=$(printf '%s\n' "${out}" | awk 'NF {print $1; exit}')
+	local sha
+	if ! remote_ls_remote "refs/tags/${tag}"; then
+		return 1
+	fi
+	sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
 	if [[ -z "${sha}" ]]; then
 		return 1
 	fi
 
 	# Check if it's an annotated tag (peeled commit exists)
-	local peeled_out peeled
-	peeled_out=$(remote_ls_remote "refs/tags/${tag}^{}" || true)
-	peeled=$(printf '%s\n' "${peeled_out}" | awk 'NF {print $1; exit}')
-	if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
-		# Annotated tag - return the peeled commit SHA
-		info "Resolved annotated tag ${tag} to commit ${peeled}"
-		echo "${peeled}"
-	else
-		# Lightweight tag - the tag object IS the commit
-		info "Resolved lightweight tag ${tag} to commit ${sha}"
-		echo "${sha}"
+	local peeled
+	if remote_ls_remote "refs/tags/${tag}^{}"; then
+		peeled=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
+		if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
+			info "Resolved annotated tag ${tag} to commit ${peeled}"
+			echo "${peeled}"
+			return 0
+		fi
 	fi
+	info "Resolved lightweight tag ${tag} to commit ${sha}"
+	echo "${sha}"
+	return 0
 }
 
-# Resolve branch reference using git ls-remote
+# Resolve branch reference using remote_ls_remote
 resolve_branch_ref() {
 	local branch="$1"
-	local out sha
-
-	out=$(remote_ls_remote "refs/heads/${branch}" || true)
-	sha=$(printf '%s\n' "${out}" | awk 'NF {print $1; exit}')
+	local sha
+	if ! remote_ls_remote "refs/heads/${branch}"; then
+		return 1
+	fi
+	sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
 	if [[ -n "${sha}" ]]; then
 		info "Resolved branch ${branch} to commit ${sha}"
 		echo "${sha}"
@@ -654,34 +1004,73 @@ resolve_commit_sha() {
 # Verify a full 40-char SHA is a commit object
 verify_commit_object() {
 	local sha="$1"
-	local verified=""
+	local local_rc=0
 
 	# First try local repository if available
 	if [[ -d "${SOURCE_DIR}/.git" ]]; then
-		verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
-		if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
-			echo "${verified}"
+		verify_local_commit_exact "${sha}" || local_rc=$?
+		if [[ ${local_rc} -eq 0 ]]; then
+			echo "${sha}"
 			return 0
+		fi
+		if [[ ${local_rc} -eq 2 ]]; then
+			error "Requested object ${sha} exists locally but is not a commit."
+			return 1
 		fi
 	fi
 
-	# For real build, prepare the repository and try to fetch the exact object.
 	if [[ "${DRY_RUN}" == "false" ]]; then
 		if ! prepare_source_repo; then
 			return 1
 		fi
-		verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
-		if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
-			echo "${verified}"
+		local_rc=0
+		verify_local_commit_exact "${sha}" || local_rc=$?
+		if [[ ${local_rc} -eq 0 ]]; then
+			echo "${sha}"
 			return 0
 		fi
+		if [[ ${local_rc} -eq 2 ]]; then
+			error "Requested object ${sha} exists locally but is not a commit."
+			return 1
+		fi
 
-		# Bounded fallback: fetch the single requested commit object.
-		if fetch_commit_object "${sha}"; then
-			verified=$(git -C "${SOURCE_DIR}" rev-parse --verify "${sha}^{commit}" 2>/dev/null || true)
-			if [[ -n "${verified}" && "${verified}" =~ ^[0-9a-f]{40}$ ]]; then
-				echo "${verified}"
-				return 0
+		local advertised_rc=0
+		remote_sha_advertised "${sha}" || advertised_rc=$?
+		case "${advertised_rc}" in
+		0) ;;
+		1)
+			error "Commit ${sha} is not advertised by any remote ref. Use a tag or branch name."
+			return 1
+			;;
+		2)
+			error "Object ${sha} is an annotated tag object, not a commit SHA. Resolve the tag or use the peeled commit SHA."
+			return 1
+			;;
+		*)
+			error "Failed to query remote repository for commit ${sha}: ${GIT_REMOTE_ERROR}"
+			return 1
+			;;
+		esac
+
+		# Fetch the advertised ref that points at this commit.
+		local ref
+		ref=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v target="${sha}" '
+			$1 == target {
+				r = $2
+				sub(/\^\{\}$/, "", r)
+				print r
+				exit
+			}
+		')
+		if [[ -n "${ref}" ]]; then
+			info "Fetching ref ${ref} to obtain commit ${sha}..."
+			if run_network_git_logged "fetch advertised ref" -C "${SOURCE_DIR}" fetch --no-tags origin "${ref}"; then
+				local_rc=0
+				verify_local_commit_exact "${sha}" || local_rc=$?
+				if [[ ${local_rc} -eq 0 ]]; then
+					echo "${sha}"
+					return 0
+				fi
 			fi
 		fi
 
@@ -720,7 +1109,7 @@ is_shallow_repo() {
 fetch_commit_object() {
 	local sha="$1"
 	info "Fetching specific commit object ${sha}..."
-	if run_logged git -C "${SOURCE_DIR}" fetch --no-tags origin "${sha}"; then
+	if run_network_git_logged "fetch commit ${sha}" -C "${SOURCE_DIR}" fetch --no-tags origin "${sha}"; then
 		return 0
 	fi
 	return 1
@@ -768,7 +1157,7 @@ prepare_source_repo() {
 	if [[ ! -d "${SOURCE_DIR}/.git" ]]; then
 		info "Cloning llama.cpp repository for commit resolution..."
 		mkdir -p "$(dirname "${SOURCE_DIR}")"
-		if ! run_logged git clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
+		if ! run_network_git_logged "clone ${UPSTREAM_REPO}" clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
 			error "Failed to clone repository from ${UPSTREAM_REPO}."
 			return 1
 		fi
@@ -778,7 +1167,7 @@ prepare_source_repo() {
 			return 1
 		fi
 		info "Fetching updates for commit resolution..."
-		if ! run_logged git -C "${SOURCE_DIR}" fetch origin --tags --prune; then
+		if ! run_network_git_logged "fetch origin" -C "${SOURCE_DIR}" fetch origin --tags --prune; then
 			error "Failed to fetch repository updates from origin."
 			return 1
 		fi
@@ -815,7 +1204,7 @@ manage_source() {
 			return
 		fi
 		mkdir -p "$(dirname "${SOURCE_DIR}")"
-		if ! run_logged git clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
+		if ! run_network_git_logged "clone ${UPSTREAM_REPO}" clone "${UPSTREAM_REPO}" "${SOURCE_DIR}"; then
 			die "Failed to clone repository from ${UPSTREAM_REPO}."
 		fi
 	else
@@ -830,7 +1219,7 @@ manage_source() {
 		fi
 		# Skip fetch if already prepared during commit resolution.
 		if [[ "${SOURCE_REPO_PREPARED}" != "true" ]]; then
-			if ! run_logged git -C "${SOURCE_DIR}" fetch origin --tags --prune; then
+			if ! run_network_git_logged "fetch origin" -C "${SOURCE_DIR}" fetch origin --tags --prune; then
 				die "Failed to fetch repository updates from origin."
 			fi
 			SOURCE_REPO_PREPARED=true
@@ -1808,6 +2197,11 @@ parse_args() {
 			FORCE_BUILD=true
 			shift
 			;;
+		--release-provider)
+			[[ $# -lt 2 ]] && die "--release-provider requires an argument (git|github)"
+			RELEASE_PROVIDER_CLI="$2"
+			shift 2
+			;;
 		*)
 			die "Unknown argument: $1. Use --help for usage."
 			;;
@@ -1827,6 +2221,14 @@ parse_args() {
 
 	[[ "${SELECTED_JOBS}" =~ ^[0-9]+$ ]] || die "--jobs must be a positive integer"
 	[[ "${SELECTED_JOBS}" -gt 0 ]] || die "--jobs must be > 0"
+
+	RELEASE_PROVIDER="${RELEASE_PROVIDER_CLI:-${LLAMA_RELEASE_PROVIDER:-${DEFAULT_RELEASE_PROVIDER}}}"
+	case "${RELEASE_PROVIDER}" in
+	git | github) ;;
+	*)
+		die "Invalid release provider: '${RELEASE_PROVIDER}'. Must be git or github."
+		;;
+	esac
 }
 
 show_help() {
@@ -1837,7 +2239,9 @@ USAGE:
     ${SCRIPT_NAME} [OPTIONS]
 
 VERSION SELECTORS (exactly one required for build):
-    --latest                    Build latest non-draft, non-prerelease GitHub release
+    --latest                    Build latest release (default provider: git tags)
+    --release-provider <git|github>
+                                Release provider for --latest (default: git)
     --nightly                   Build upstream default branch HEAD
     --ref <tag-or-commit>       Build specific tag or commit SHA
 
@@ -1859,6 +2263,7 @@ INFORMATION:
 ENVIRONMENT VARIABLES:
     LLAMA_RUNTIME_HOME          Override default runtime directory
     LLAMA_CUDA_ARCH             Override detected CUDA architecture (e.g., 86)
+    LLAMA_RELEASE_PROVIDER      Release provider for --latest: git (default) or github
 
 EXAMPLES:
     ${SCRIPT_NAME} --latest --backend auto
