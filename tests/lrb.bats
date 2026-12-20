@@ -71,6 +71,36 @@ EOF
     chmod +x "${mock_bin}/curl"
 }
 
+# Git release-provider mock: bounded tag listing plus tag/peeled resolution.
+make_git_provider_mock_bin() {
+    local mock_bin="$1"
+    mkdir -p "${mock_bin}"
+
+    cat > "${mock_bin}/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = "ls-remote" ]; then
+    case "${3:-}" in
+        "refs/tags/b100^{}")
+            echo "4444444444444444444444444444444444444444 refs/tags/b100^{}"
+            exit 0
+            ;;
+        "refs/tags/b100")
+            echo "2222222222222222222222222222222222222222 refs/tags/b100"
+            exit 0
+            ;;
+        "refs/tags/b*")
+            echo "1111111111111111111111111111111111111111 refs/tags/b99"
+            echo "2222222222222222222222222222222222222222 refs/tags/b100"
+            echo "3333333333333333333333333333333333333333 refs/tags/master"
+            exit 0
+            ;;
+    esac
+fi
+exit 0
+EOF
+    chmod +x "${mock_bin}/git"
+}
+
 # ============================================================================
 # Basic CLI tests
 # ============================================================================
@@ -419,6 +449,437 @@ EOF
         [ "$RESOLVED_COMMIT" = "ffffffffffffffffffffffffffffffffffffffff" ]
     '
     [ "$status" -eq 0 ]
+}
+
+# ============================================================================
+# FIX.5.C release provider amendment tests
+# ============================================================================
+
+@test "fix5c-a01: default release provider is git" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        parse_args --latest --backend cpu
+        printf "%s" "$RELEASE_PROVIDER"
+    '
+    [ "$status" -eq 0 ]
+    [ "$output" = "git" ]
+}
+
+@test "fix5c-a02: default latest resolution makes no REST API requests" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        curl() { touch "$TEST_RUNTIME_HOME/curl_called"; return 1; }
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b100^{}) return 0 ;;
+                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                    refs/tags/b*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release
+        [ "$RESOLVED_TAG" = "b100" ]
+    '
+    [ "$status" -eq 0 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/curl_called" ]
+}
+
+@test "fix5c-a03: git provider works without curl" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        have_cmd() {
+            if [ "$1" = "curl" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                    refs/tags/b100^{}) return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_TAG" = "b100" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a04: git provider selects highest numeric bNNNN tag" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b100^{}) return 0 ;;
+                    refs/tags/b100) echo "4444444444444444444444444444444444444444 refs/tags/b100"; return 0 ;;
+                    refs/tags/b*)
+                        echo "1111111111111111111111111111111111111111 refs/tags/b9"
+                        echo "2222222222222222222222222222222222222222 refs/tags/b10"
+                        echo "3333333333333333333333333333333333333333 refs/tags/b99"
+                        echo "4444444444444444444444444444444444444444 refs/tags/b100"
+                        return 0
+                        ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_TAG" = "b100" ]
+        [ "$RESOLVED_COMMIT" = "4444444444444444444444444444444444444444" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a05: git provider ignores unrelated and malformed tags" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b100^{}) return 0 ;;
+                    refs/tags/b100) echo "5555555555555555555555555555555555555555 refs/tags/b100"; return 0 ;;
+                    refs/tags/b*)
+                        echo "1111111111111111111111111111111111111111 refs/tags/master"
+                        echo "2222222222222222222222222222222222222222 refs/tags/not-a-release"
+                        echo "3333333333333333333333333333333333333333 refs/tags/b"
+                        echo "4444444444444444444444444444444444444444 refs/tags/b12x"
+                        echo "5555555555555555555555555555555555555555 refs/tags/b100"
+                        return 0
+                        ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_TAG" = "b100" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a06: git provider orders numeric suffixes numerically" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b10^{}) return 0 ;;
+                    refs/tags/b10) echo "2222222222222222222222222222222222222222 refs/tags/b10"; return 0 ;;
+                    refs/tags/b*)
+                        echo "1111111111111111111111111111111111111111 refs/tags/b9"
+                        echo "2222222222222222222222222222222222222222 refs/tags/b10"
+                        return 0
+                        ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_TAG" = "b10" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a07a: git provider resolves annotated tags to peeled commit" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"; return 0 ;;
+                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                    refs/tags/b*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_COMMIT" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a07b: git provider resolves lightweight tags to tag commit" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b200^{}) return 0 ;;
+                    refs/tags/b200) echo "cccccccccccccccccccccccccccccccccccccccc refs/tags/b200"; return 0 ;;
+                    refs/tags/b*) echo "cccccccccccccccccccccccccccccccccccccccc refs/tags/b200"; return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release_git
+        [ "$RESOLVED_COMMIT" = "cccccccccccccccccccccccccccccccccccccccc" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a08: explicit github provider uses releases/latest endpoint" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out="" url=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) url="$1"; shift ;;
+                esac
+            done
+            printf "%s" "$url" > "$TEST_RUNTIME_HOME/curl_url"
+            printf "%s" "{\"tag_name\":\"b100\",\"draft\":false,\"prerelease\":false}" > "$out"
+            printf "200"
+        }
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
+                    refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"; return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_latest_release
+        [ "$RESOLVED_TAG" = "b100" ]
+        [ "$RESOLVED_COMMIT" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]
+    '
+    [ "$status" -eq 0 ]
+    [ "$(cat "${TEST_RUNTIME_HOME}/curl_url")" = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest" ]
+}
+
+@test "fix5c-a09: github provider rejects draft or prerelease metadata" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":\"b100\",\"draft\":true,\"prerelease\":false}" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "draft or prerelease" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-a09b: github provider rejects invalid tag_name metadata" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":\"not-a-release\",\"draft\":false,\"prerelease\":false}" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "invalid release tag_name" ]]
+}
+
+@test "fix5c-a10: github API rate-limit failure is actionable" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"message\":\"API rate limit exceeded\"}" > "$out"
+            printf "403"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "rate limit" ]]
+    [[ "$output" =~ "HTTP 403" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-a11: explicit github provider failure does not fall back to git" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() { return 1; }
+        git() { touch "$TEST_RUNTIME_HOME/git_called"; return 0; }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/git_called" ]
+    [[ "$output" =~ "GitHub API" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-a12: environment variable selects release provider" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        export LLAMA_RELEASE_PROVIDER=github
+        unset RELEASE_PROVIDER
+        parse_args --latest --backend cpu
+        printf "%s" "$RELEASE_PROVIDER"
+    '
+    [ "$status" -eq 0 ]
+    [ "$output" = "github" ]
+}
+
+@test "fix5c-a13: CLI flag overrides release provider environment variable" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        export LLAMA_RELEASE_PROVIDER=github
+        unset RELEASE_PROVIDER
+        parse_args --latest --release-provider git --backend cpu
+        printf "%s" "$RELEASE_PROVIDER"
+    '
+    [ "$status" -eq 0 ]
+    [ "$output" = "git" ]
+}
+
+@test "fix5c-a14: invalid release provider values are rejected" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        parse_args --latest --release-provider svn --backend cpu
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid release provider" ]]
+}
+
+@test "fix5c-a14b: invalid release provider environment value is rejected" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        export LLAMA_RELEASE_PROVIDER=svn
+        unset RELEASE_PROVIDER
+        parse_args --latest --backend cpu
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid release provider" ]]
+}
+
+@test "fix5c-a15: nightly and ref resolution ignore release provider" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() { touch "$TEST_RUNTIME_HOME/curl_called"; return 1; }
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                case "${3:-}" in
+                    HEAD) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD"; return 0 ;;
+                    refs/tags/b100) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100"; return 0 ;;
+                    refs/tags/b100^{}) return 0 ;;
+                    refs/heads/b100) return 0 ;;
+                esac
+            fi
+            return 0
+        }
+        resolve_nightly
+        [ "$RESOLVED_COMMIT" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]
+        resolve_ref b100
+        [ "$RESOLVED_COMMIT" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]
+    '
+    [ "$status" -eq 0 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/curl_called" ]
+}
+
+@test "fix5c-a16: provider does not change fingerprint for identical commit and configuration" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cpu
+        BUILD_CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release)
+        EFFECTIVE_CC_PATH=/usr/bin/cc
+        EFFECTIVE_CC_VERSION=13.0.0
+        EFFECTIVE_CXX_PATH=/usr/bin/c++
+        EFFECTIVE_CXX_VERSION=13.0.0
+        RELEASE_PROVIDER=git
+        compute_build_fingerprint >/dev/null 2>&1
+        first="$BUILD_FINGERPRINT"
+        RELEASE_PROVIDER=github
+        compute_build_fingerprint >/dev/null 2>&1
+        second="$BUILD_FINGERPRINT"
+        [ -n "$first" ]
+        [ "$first" = "$second" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-a17: dry-run with git provider remains non-mutating" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    make_git_provider_mock_bin "${mock_bin}"
+    local before after
+    before=$(find "${TEST_RUNTIME_HOME}" -maxdepth 2 | sort)
+    run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --dry-run --latest --release-provider git --backend cpu --jobs 2 --output "${TEST_RUNTIME_HOME}/runtime"
+    [ "$status" -eq 0 ]
+    after=$(find "${TEST_RUNTIME_HOME}" -maxdepth 2 | sort)
+    [ "$before" = "$after" ]
+}
+
+@test "fix5c-a18: git provider works with isolated compatible git mirror" {
+    local work="${TEST_RUNTIME_HOME}/work"
+    local mirror="${TEST_RUNTIME_HOME}/mirror.git"
+    git init -q "${work}"
+    git -C "${work}" config user.email test@example.com
+    git -C "${work}" config user.name Test
+    printf "one\n" > "${work}/file.txt"
+    git -C "${work}" add file.txt
+    git -C "${work}" commit -qm one
+    git -C "${work}" tag b99
+    printf "two\n" > "${work}/file.txt"
+    git -C "${work}" commit -qam two
+    git -C "${work}" tag -a b100 -m b100
+    git init -q --bare "${mirror}"
+    git -C "${work}" push -q "${mirror}" HEAD:refs/heads/master --tags
+    local expected
+    expected=$(git -C "${work}" rev-parse "b100^{commit}")
+    run bash -c '
+        source "$LRB_SCRIPT"
+        fixture="$1"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                shift
+                command git ls-remote "$fixture" "$@"
+            else
+                command git "$@"
+            fi
+        }
+        GIT_RETRY=1
+        GIT_TIMEOUT=10
+        resolve_latest_release_git 2>/dev/null
+        printf "%s|%s" "$RESOLVED_TAG" "$RESOLVED_COMMIT"
+    ' _ "${mirror}"
+    [ "$status" -eq 0 ]
+    [ "$output" = "b100|${expected}" ]
 }
 
 # ============================================================================
