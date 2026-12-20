@@ -2052,3 +2052,791 @@ EOF
     [ "$status" -ne 0 ]
     [ ! -d "${TEST_RUNTIME_HOME}/state/locks/build.lock" ]
 }
+
+# ============================================================================
+# LRB-001.FIX.5.B Integrity and Locking Regression Tests
+# ============================================================================
+
+FIX5B_COMMIT="d05926e610eaa78888e7ef07e34e8c2d3faa8a6c"
+FIX5B_OTHER_COMMIT="3ea58b123c87a5a9f414fd9cd7476092655e6b8f"
+FIX5B_FINGERPRINT="abc12345"
+
+make_fix5b_binary() {
+    local binary="$1"
+    cat > "${binary}" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "llama-server test-version"
+    exit 0
+fi
+if [ "$1" = "--help" ]; then
+    echo "usage: llama-server"
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "${binary}"
+}
+
+write_fix5b_metadata() {
+    local metadata_file="$1"
+    local sha="$2"
+    local commit="$3"
+    local fingerprint="$4"
+    local schema="${5:-1}"
+    local status="${6:-BUILD_VERIFIED}"
+    jq -n \
+        --argjson schema_version "${schema}" \
+        --arg resolved_commit_sha "${commit}" \
+        --arg build_configuration_fingerprint "${fingerprint}" \
+        --arg binary_sha256 "${sha}" \
+        --arg validation_status "${status}" \
+        '{
+            schema_version: $schema_version,
+            resolved_commit_sha: $resolved_commit_sha,
+            build_configuration_fingerprint: $build_configuration_fingerprint,
+            binary_sha256: $binary_sha256,
+            validation_status: $validation_status
+        }' > "${metadata_file}"
+}
+
+create_fix5b_release() {
+    local release_dir="$1"
+    local commit="$2"
+    local fingerprint="$3"
+    mkdir -p "${release_dir}"
+    make_fix5b_binary "${release_dir}/llama-server"
+    local sha
+    sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    write_fix5b_metadata "${release_dir}/metadata.json" "${sha}" "${commit}" "${fingerprint}"
+}
+
+create_fix5b_build() {
+    local build_dir="$1"
+    local commit="$2"
+    local fingerprint="$3"
+    mkdir -p "${build_dir}/bin"
+    make_fix5b_binary "${build_dir}/bin/llama-server"
+    local sha
+    sha=$(sha256sum "${build_dir}/bin/llama-server" | cut -d' ' -f1)
+    write_fix5b_metadata "${build_dir}/metadata.json" "${sha}" "${commit}" "${fingerprint}"
+}
+
+@test "fix5b-01: full SHA real-build resolution occurs after lock acquisition" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        prepare_source_repo() {
+            if [[ -d "$STATE_DIR/locks/build.lock" && -f "$STATE_DIR/locks/build.lock/owner" ]]; then
+                touch "$TEST_RUNTIME_HOME/lock_present_01"
+            fi
+            SOURCE_REPO_PREPARED=true
+            return 0
+        }
+        git() {
+            case "$*" in
+                *"rev-parse --verify"*)
+                    printf "%s\n" "'"${FIX5B_COMMIT}"'"
+                    return 0
+                    ;;
+            esac
+            return 0
+        }
+        manage_source() { return 0; }
+        configure_build() { BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF); return 0; }
+        compute_build_fingerprint() {
+            BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+            BUILD_ID=test-build-01
+            return 0
+        }
+        execute_build() { touch "$TEST_RUNTIME_HOME/execute_01"; return 0; }
+        main --ref "'"${FIX5B_COMMIT}"'" --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/lock_present_01" ]
+    [ -f "${TEST_RUNTIME_HOME}/execute_01" ]
+    [ ! -d "${runtime}/state/locks/build.lock" ]
+}
+
+@test "fix5b-02: abbreviated SHA real-build resolution occurs after lock acquisition" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        prepare_source_repo() {
+            if [[ -d "$STATE_DIR/locks/build.lock" && -f "$STATE_DIR/locks/build.lock/owner" ]]; then
+                touch "$TEST_RUNTIME_HOME/lock_present_02"
+            fi
+            SOURCE_REPO_PREPARED=true
+            return 0
+        }
+        git() {
+            case "$*" in
+                *"ls-remote"*) return 0 ;;
+                *"rev-parse --verify"*)
+                    printf "%s\n" "'"${FIX5B_COMMIT}"'"
+                    return 0
+                    ;;
+            esac
+            return 0
+        }
+        manage_source() { return 0; }
+        configure_build() { BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF); return 0; }
+        compute_build_fingerprint() {
+            BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+            BUILD_ID=test-build-02
+            return 0
+        }
+        execute_build() { touch "$TEST_RUNTIME_HOME/execute_02"; return 0; }
+        main --ref abc1234 --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/lock_present_02" ]
+    [ -f "${TEST_RUNTIME_HOME}/execute_02" ]
+    [ ! -d "${runtime}/state/locks/build.lock" ]
+}
+
+@test "fix5b-03: source preparation cannot mutate repository before lock acquisition" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        git() {
+            case "$*" in
+                *"clone "*) { [[ -d "$STATE_DIR/locks/build.lock" ]] && touch "$TEST_RUNTIME_HOME/clone_with_lock_03" || touch "$TEST_RUNTIME_HOME/mutation_without_lock_03"; return 0; } ;;
+                *"rev-parse --verify"*) printf "%s\n" "'"${FIX5B_COMMIT}"'"; return 0 ;;
+            esac
+            return 0
+        }
+        manage_source() { return 0; }
+        configure_build() { BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF); return 0; }
+        compute_build_fingerprint() { BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"; BUILD_ID=test-build-03; return 0; }
+        execute_build() { return 0; }
+        main --ref "'"${FIX5B_COMMIT}"'" --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/clone_with_lock_03" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/mutation_without_lock_03" ]
+}
+
+@test "fix5b-04: clone, fetch and checkout execute while runtime lock is owned" {
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME/clone-runtime"
+        SOURCE_DIR="$RUNTIME_HOME/source/llama.cpp"
+        STATE_DIR="$RUNTIME_HOME/state"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=false
+        git() {
+            case "$*" in
+                *"clone "*) { [[ -d "$STATE_DIR/locks/build.lock" ]] && touch "$TEST_RUNTIME_HOME/clone_locked" || touch "$TEST_RUNTIME_HOME/clone_unlocked"; mkdir -p "$SOURCE_DIR/.git"; return 0; } ;;
+                *"remote get-url origin"*) echo "https://github.com/ggml-org/llama.cpp.git"; return 0 ;;
+                *"rev-parse --verify"*) echo "$RESOLVED_COMMIT"; return 0 ;;
+                *"status --porcelain"*) return 0 ;;
+                *"checkout --detach"*) { [[ -d "$STATE_DIR/locks/build.lock" ]] && touch "$TEST_RUNTIME_HOME/checkout_locked" || touch "$TEST_RUNTIME_HOME/checkout_unlocked"; return 0; } ;;
+            esac
+            return 0
+        }
+        acquire_lock
+        prepare_source_repo
+        manage_source
+        release_lock
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/clone_locked" ]
+    [ -f "${TEST_RUNTIME_HOME}/checkout_locked" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/clone_unlocked" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/checkout_unlocked" ]
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME/fetch-runtime"
+        SOURCE_DIR="$RUNTIME_HOME/source/llama.cpp"
+        STATE_DIR="$RUNTIME_HOME/state"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=false
+        mkdir -p "$SOURCE_DIR/.git"
+        git() {
+            case "$*" in
+                *"remote get-url origin"*) echo "https://github.com/ggml-org/llama.cpp.git"; return 0 ;;
+                *"fetch origin"*) { [[ -d "$STATE_DIR/locks/build.lock" ]] && touch "$TEST_RUNTIME_HOME/fetch_locked" || touch "$TEST_RUNTIME_HOME/fetch_unlocked"; return 0; } ;;
+                *"rev-parse --verify"*) echo "$RESOLVED_COMMIT"; return 0 ;;
+                *"status --porcelain"*) return 0 ;;
+                *"checkout --detach"*) { [[ -d "$STATE_DIR/locks/build.lock" ]] && touch "$TEST_RUNTIME_HOME/fetch_checkout_locked" || touch "$TEST_RUNTIME_HOME/fetch_checkout_unlocked"; return 0; } ;;
+            esac
+            return 0
+        }
+        acquire_lock
+        prepare_source_repo
+        manage_source
+        release_lock
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/fetch_locked" ]
+    [ -f "${TEST_RUNTIME_HOME}/fetch_checkout_locked" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/fetch_unlocked" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/fetch_checkout_unlocked" ]
+}
+
+@test "fix5b-05: failed lock acquisition prevents source mutation" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local lock_dir="${runtime}/state/locks"
+    mkdir -p "${lock_dir}/build.lock"
+    {
+        printf 'pid=%s\n' "$$"
+        printf 'host=%s\n' "$(uname -n)"
+        printf 'token=live-token\n'
+        printf 'acquired=%s\n' "$(date +%s)"
+    } > "${lock_dir}/build.lock/owner"
+
+    run env LLAMA_LOCK_TIMEOUT=1 bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        resolve_version() { touch "$TEST_RUNTIME_HOME/resolved_05"; return 0; }
+        prepare_source_repo() { touch "$TEST_RUNTIME_HOME/prepared_05"; return 0; }
+        manage_source() { touch "$TEST_RUNTIME_HOME/managed_05"; return 0; }
+        execute_build() { touch "$TEST_RUNTIME_HOME/built_05"; return 0; }
+        main --ref "'"${FIX5B_COMMIT}"'" --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Could not acquire lock after 1s" ]]
+    [ ! -f "${TEST_RUNTIME_HOME}/resolved_05" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/prepared_05" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/managed_05" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/built_05" ]
+    [ -d "${lock_dir}/build.lock" ]
+}
+
+@test "fix5b-06: concurrent processes targeting same runtime cannot mutate shared source concurrently" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local mutation="${TEST_RUNTIME_HOME}/mutation.log"
+    local ready_a="${TEST_RUNTIME_HOME}/ready_a"
+    local release_a="${TEST_RUNTIME_HOME}/release_a"
+    local started_b="${TEST_RUNTIME_HOME}/started_b"
+    local done_a="${TEST_RUNTIME_HOME}/done_a"
+    local done_b="${TEST_RUNTIME_HOME}/done_b"
+
+    bash -c '
+        source "$LRB_SCRIPT"
+        STATE_DIR="$1/state"
+        acquire_lock
+        touch "$2"
+        while [ ! -f "$3" ]; do sleep 0.05; done
+        echo A >> "$4"
+        release_lock
+        touch "$5"
+    ' _ "${runtime}" "${ready_a}" "${release_a}" "${mutation}" "${done_a}" &
+    local pid_a=$!
+
+    local i=0
+    while [ $i -lt 100 ] && [ ! -f "${ready_a}" ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    [ -f "${ready_a}" ]
+
+    bash -c '
+        source "$LRB_SCRIPT"
+        STATE_DIR="$1/state"
+        touch "$2"
+        acquire_lock
+        echo B >> "$3"
+        release_lock
+        touch "$4"
+    ' _ "${runtime}" "${started_b}" "${mutation}" "${done_b}" &
+    local pid_b=$!
+
+    i=0
+    while [ $i -lt 100 ] && [ ! -f "${started_b}" ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    [ -f "${started_b}" ]
+    [ ! -f "${mutation}" ]
+    [ ! -f "${done_b}" ]
+
+    touch "${release_a}"
+    wait "${pid_a}"
+    wait "${pid_b}"
+    [ "$(sed -n '1p' "${mutation}")" = "A" ]
+    [ "$(sed -n '2p' "${mutation}")" = "B" ]
+    [ "$(wc -l < "${mutation}" | tr -d ' ')" = "2" ]
+    [ -f "${done_a}" ]
+    [ -f "${done_b}" ]
+}
+
+@test "fix5b-07: resolution failure releases the owned lock" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        resolve_version() {
+            if [[ -d "$STATE_DIR/locks/build.lock" ]]; then
+                touch "$TEST_RUNTIME_HOME/lock_before_resolution_07"
+            fi
+            return 1
+        }
+        main --latest --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -ne 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/lock_before_resolution_07" ]
+    [ ! -d "${runtime}/state/locks/build.lock" ]
+}
+
+@test "fix5b-08: source preparation failure releases the owned lock" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        prepare_source_repo() {
+            if [[ -d "$STATE_DIR/locks/build.lock" ]]; then
+                touch "$TEST_RUNTIME_HOME/lock_before_source_08"
+            fi
+            return 1
+        }
+        main --ref "'"${FIX5B_COMMIT}"'" --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -ne 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/lock_before_source_08" ]
+    [ ! -d "${runtime}/state/locks/build.lock" ]
+}
+
+@test "fix5b-09: dependency validation failure does not acquire a lock" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 1; }
+        acquire_lock() { touch "$TEST_RUNTIME_HOME/lock_called_09"; return 0; }
+        main --latest --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -ne 0 ]
+    [ ! -f "${TEST_RUNTIME_HOME}/lock_called_09" ]
+    [ ! -d "${runtime}/state/locks" ]
+}
+
+@test "fix5b-10: dry-run does not acquire a persistent lock or mutate source" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        acquire_lock() { touch "$TEST_RUNTIME_HOME/lock_called_10"; return 0; }
+        prepare_source_repo() { touch "$TEST_RUNTIME_HOME/prepare_called_10"; return 0; }
+        manage_source() { touch "$TEST_RUNTIME_HOME/manage_called_10"; return 0; }
+        git() { [[ "$1" == "ls-remote" ]] && return 0; touch "$TEST_RUNTIME_HOME/git_mutation_10"; return 0; }
+        main --dry-run --ref "'"${FIX5B_COMMIT}"'" --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ ! -f "${TEST_RUNTIME_HOME}/lock_called_10" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/prepare_called_10" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/manage_called_10" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/git_mutation_10" ]
+    [ ! -d "${runtime}/state" ]
+    [ ! -d "${runtime}/source" ]
+}
+
+@test "fix5b-11: informational commands do not acquire a build lock" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    run bash "$LRB_SCRIPT" --help
+    [ "$status" -eq 0 ]
+    [ ! -d "${runtime}/state/locks" ]
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        acquire_lock() { touch "$TEST_RUNTIME_HOME/info_lock_11"; return 0; }
+        main --info --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ ! -f "${TEST_RUNTIME_HOME}/info_lock_11" ]
+    [ ! -d "${runtime}/state/locks" ]
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        acquire_lock() { touch "$TEST_RUNTIME_HOME/check_lock_11"; return 0; }
+        main --check --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ ! -f "${TEST_RUNTIME_HOME}/check_lock_11" ]
+    [ ! -d "${runtime}/state/locks" ]
+}
+
+@test "fix5b-12: existing ownership and stale-lock protections remain functional" {
+    local lock_dir="${TEST_RUNTIME_HOME}/state/locks"
+    mkdir -p "${lock_dir}/build.lock"
+    sleep 0.1 &
+    local dead_pid=$!
+    wait "${dead_pid}" 2>/dev/null || true
+    {
+        printf 'pid=%s\n' "${dead_pid}"
+        printf 'host=%s\n' "$(uname -n)"
+        printf 'token=dead-token\n'
+        printf 'acquired=%s\n' "$(date +%s)"
+    } > "${lock_dir}/build.lock/owner"
+
+    run env LLAMA_LOCK_TIMEOUT=1 bash -c 'source "$LRB_SCRIPT"; STATE_DIR="$TEST_RUNTIME_HOME/state"; acquire_lock'
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "not running" ]]
+    [[ "$output" =~ "Manual removal required" ]]
+    [ -d "${lock_dir}/build.lock" ]
+    [ -f "${lock_dir}/build.lock/owner" ]
+
+    run bash -c 'source "$LRB_SCRIPT"; LOCK_FILE="$TEST_RUNTIME_HOME/state/locks/build.lock"; LOCK_TOKEN="other-token"; LOCK_ACQUIRED=true; release_lock; [ -d "$LOCK_FILE" ]'
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "not owned by this invocation" ]]
+    [ -d "${lock_dir}/build.lock" ]
+}
+
+@test "fix5b-13: valid release with matching independently calculated SHA256 is reused" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=test-build
+        FORCE_BUILD=false
+        cmake() { echo "SHOULD_NOT_BUILD"; return 1; }
+        execute_build
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Existing verified release found" ]]
+    [[ "$output" =~ "Reused release SHA256" ]]
+}
+
+@test "fix5b-14: valid existing build with matching SHA256 is reusable" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local build_dir="${runtime}/builds/test-build"
+    create_fix5b_build "${build_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=test-build
+        FORCE_BUILD=false
+        cmake() { echo "SHOULD_NOT_BUILD"; return 1; }
+        stage_release() { echo "STAGED_FROM_BUILD"; return 0; }
+        execute_build
+    '
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Existing verified build found" ]]
+    [[ "$output" =~ "STAGED_FROM_BUILD" ]]
+}
+
+@test "fix5b-15: modified executable is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    echo "# corrupted" >> "${release_dir}/llama-server"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Binary SHA256 mismatch" ]]
+}
+
+@test "fix5b-16: truncated executable is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    : > "${release_dir}/llama-server"
+    chmod +x "${release_dir}/llama-server"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Binary SHA256 mismatch" ]]
+}
+
+@test "fix5b-17: missing executable is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    rm "${release_dir}/llama-server"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Missing executable" ]]
+}
+
+@test "fix5b-18: non-executable binary is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    chmod -x "${release_dir}/llama-server"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Invalid executable permissions" ]]
+}
+
+@test "fix5b-19: missing metadata is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    rm "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Missing metadata" ]]
+}
+
+@test "fix5b-20: malformed JSON metadata is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    echo "{ invalid json" > "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Invalid JSON metadata" ]]
+}
