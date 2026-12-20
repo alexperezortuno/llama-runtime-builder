@@ -1219,19 +1219,117 @@ verify_toolchain_match() {
 # ============================================================================
 # Build execution
 # ============================================================================
+validate_existing_artifact() {
+	local artifact_kind="$1"
+	local artifact_dir="$2"
+	local binary="$3"
+	local metadata_file="$4"
+
+	if [[ ! -e "${binary}" ]]; then
+		error "Missing executable for ${artifact_kind} at ${binary} (artifact: ${artifact_dir})"
+		return 1
+	fi
+	if [[ ! -f "${binary}" ]]; then
+		error "Executable path is not a regular file for ${artifact_kind}: ${binary}"
+		return 1
+	fi
+	if [[ ! -x "${binary}" ]]; then
+		error "Invalid executable permissions for ${artifact_kind}: ${binary}"
+		return 1
+	fi
+	if [[ ! -e "${metadata_file}" ]]; then
+		error "Missing metadata for ${artifact_kind} at ${metadata_file}"
+		return 1
+	fi
+	if [[ ! -f "${metadata_file}" ]]; then
+		error "Metadata path is not a regular file for ${artifact_kind}: ${metadata_file}"
+		return 1
+	fi
+	if ! jq -e . "${metadata_file}" >/dev/null 2>&1; then
+		error "Invalid JSON metadata for ${artifact_kind} at ${metadata_file}"
+		return 1
+	fi
+
+	local stored_schema
+	stored_schema=$(jq -r '.schema_version // ""' "${metadata_file}" 2>/dev/null || true)
+	if [[ -z "${stored_schema}" ]]; then
+		error "Missing schema_version in metadata for ${artifact_kind} at ${metadata_file}"
+		return 1
+	fi
+	if [[ "${stored_schema}" != "${BUILD_SCHEMA_VERSION}" ]]; then
+		error "Unsupported metadata schema_version '${stored_schema}' for ${artifact_kind} at ${metadata_file}; expected ${BUILD_SCHEMA_VERSION}"
+		return 1
+	fi
+
+	local stored_status
+	stored_status=$(jq -r '.validation_status // ""' "${metadata_file}" 2>/dev/null || true)
+	if [[ "${stored_status}" != "BUILD_VERIFIED" ]]; then
+		error "Unexpected validation_status '${stored_status:-<missing>}' for ${artifact_kind} at ${metadata_file}; expected BUILD_VERIFIED"
+		return 1
+	fi
+
+	local stored_commit
+	stored_commit=$(jq -r '.resolved_commit_sha // ""' "${metadata_file}" 2>/dev/null || true)
+	if [[ "${stored_commit}" != "${RESOLVED_COMMIT:-}" ]]; then
+		error "Resolved commit mismatch in ${metadata_file}: expected '${RESOLVED_COMMIT:-}', got '${stored_commit}'"
+		return 1
+	fi
+
+	local stored_fingerprint
+	stored_fingerprint=$(jq -r '.build_configuration_fingerprint // ""' "${metadata_file}" 2>/dev/null || true)
+	if [[ "${stored_fingerprint}" != "${BUILD_FINGERPRINT}" ]]; then
+		error "Build fingerprint mismatch in ${metadata_file}: expected '${BUILD_FINGERPRINT}', got '${stored_fingerprint}'"
+		return 1
+	fi
+
+	local stored_sha256
+	stored_sha256=$(jq -r '.binary_sha256 // ""' "${metadata_file}" 2>/dev/null || true)
+	if [[ -z "${stored_sha256}" ]]; then
+		error "Missing binary_sha256 in metadata at ${metadata_file}"
+		return 1
+	fi
+	if [[ ! "${stored_sha256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+		error "Malformed stored binary_sha256 in metadata at ${metadata_file}: ${stored_sha256}"
+		return 1
+	fi
+
+	local actual_sha256
+	if ! actual_sha256=$(sha256_file "${binary}" 2>/dev/null); then
+		error "Failed to calculate SHA256 for ${binary}"
+		return 1
+	fi
+	if [[ -z "${actual_sha256}" ]]; then
+		error "Failed to calculate SHA256 for ${binary} (empty result)"
+		return 1
+	fi
+	if [[ "${actual_sha256}" != "${stored_sha256}" ]]; then
+		error "Binary SHA256 mismatch for ${binary}: expected ${stored_sha256}, actual ${actual_sha256}"
+		return 1
+	fi
+
+	# Execute only after integrity checks pass.
+	if ! "${binary}" --version >/dev/null 2>&1; then
+		error "Binary ${binary} --version failed"
+		return 1
+	fi
+	if ! "${binary}" --help >/dev/null 2>&1; then
+		error "Binary ${binary} --help failed"
+		return 1
+	fi
+
+	return 0
+}
+
 verify_existing_release() {
 	local release_dir="$1"
 	local metadata_file="${release_dir}/metadata.json"
 	local binary="${release_dir}/llama-server"
 
-	[[ -f "${metadata_file}" && -x "${binary}" ]] || return 1
-	local stored_fingerprint
-	stored_fingerprint=$(jq -r '.build_configuration_fingerprint // ""' "${metadata_file}" 2>/dev/null)
-	[[ "${stored_fingerprint}" == "${BUILD_FINGERPRINT}" ]] || return 1
-	local stored_status
-	stored_status=$(jq -r '.validation_status // ""' "${metadata_file}" 2>/dev/null)
-	[[ "${stored_status}" == "BUILD_VERIFIED" ]] || return 1
-	return 0
+	if [[ ! -d "${release_dir}" ]]; then
+		return 1
+	fi
+
+	validate_existing_artifact "release" "${release_dir}" "${binary}" "${metadata_file}"
 }
 
 execute_build() {
@@ -1300,29 +1398,21 @@ verify_existing_build() {
 	local metadata_file="${build_dir}/metadata.json"
 	local binary="${build_dir}/bin/llama-server"
 
+	if [[ ! -d "${build_dir}" ]]; then
+		return 1
+	fi
+
 	# Do not reuse a configured build directory from a different toolchain.
 	if [[ -f "${build_dir}/CMakeCache.txt" ]] && ! toolchain_matches_cmake_cache "${build_dir}"; then
 		return 1
 	fi
 
-	if [[ -n "${RESOLVED_COMMIT:-}" && -f "${metadata_file}" && -x "${binary}" ]]; then
-		local stored_fingerprint
-		stored_fingerprint=$(jq -r '.build_configuration_fingerprint // ""' "${metadata_file}" 2>/dev/null)
-		if [[ "${stored_fingerprint}" != "${BUILD_FINGERPRINT}" ]]; then
-			return 1
-		fi
-		local stored_status
-		stored_status=$(jq -r '.validation_status // ""' "${metadata_file}" 2>/dev/null)
-		if [[ "${stored_status}" != "BUILD_VERIFIED" ]]; then
-			return 1
-		fi
+	# Prefer bin/llama-server but support root fallback as stage_release does.
+	if [[ ! -f "${binary}" && -f "${build_dir}/llama-server" ]]; then
+		binary="${build_dir}/llama-server"
 	fi
 
-	if [[ ! -x "${binary}" ]]; then
-		return 1
-	fi
-
-	return 0
+	validate_existing_artifact "build" "${build_dir}" "${binary}" "${metadata_file}"
 }
 
 # ============================================================================
@@ -1869,17 +1959,14 @@ main() {
 	LOGS_DIR="${RUNTIME_HOME}/logs"
 	STATE_DIR="${RUNTIME_HOME}/state"
 
-	if [[ "${DRY_RUN}" == "false" ]]; then
-		mkdir -p "${SOURCE_DIR}" "${BUILDS_DIR}" "${RELEASES_DIR}" "${LOGS_DIR}" "${STATE_DIR}"
-		LOG_FILE="${LOGS_DIR}/llama-builder-$(date -u +%Y%m%d-%H%M%S).log"
-		touch "${LOG_FILE}"
-	fi
-
-	info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
-	info "Runtime home: ${RUNTIME_HOME}"
-	if [[ -n "${LOG_FILE:-}" ]]; then info "Log file: ${LOG_FILE}"; fi
-
+	# Handle --check early, before requiring version selector
 	if [[ "${CHECK_ONLY}" == "true" ]]; then
+		if [[ "${DRY_RUN}" == "false" ]]; then
+			mkdir -p "${SOURCE_DIR}" "${BUILDS_DIR}" "${RELEASES_DIR}" "${LOGS_DIR}" "${STATE_DIR}"
+			LOG_FILE="${LOGS_DIR}/llama-builder-$(date -u +%Y%m%d-%H%M%S).log"
+			touch "${LOG_FILE}"
+		fi
+		info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
 		if validate_dependencies; then
 			exit 0
 		else
@@ -1899,33 +1986,45 @@ main() {
 		sel_type="nightly"
 	fi
 
-	resolve_version "${sel_type}" "${SELECTED_REF}"
-	info "Selected backend: ${SELECTED_BACKEND}"
-
 	# Dry run — exit before any persistent work
 	if [[ "${DRY_RUN}" == "true" ]]; then
+		info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
+		resolve_version "${sel_type}" "${SELECTED_REF}"
+		info "Selected backend: ${SELECTED_BACKEND}"
 		configure_build
 		compute_build_fingerprint
 		dry_run_summary
 		exit 0
 	fi
 
-	# Validate dependencies before touching source
+	# Real build execution:
+	# 3. Validate required dependencies.
 	validate_dependencies
 
-	# Acquire global build lock
+	# 4. Initialize the runtime directories required for logging and locking.
+	mkdir -p "${SOURCE_DIR}" "${BUILDS_DIR}" "${RELEASES_DIR}" "${LOGS_DIR}" "${STATE_DIR}"
+	LOG_FILE="${LOGS_DIR}/llama-builder-$(date -u +%Y%m%d-%H%M%S).log"
+	touch "${LOG_FILE}"
+
+	info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
+	info "Runtime home: ${RUNTIME_HOME}"
+	if [[ -n "${LOG_FILE:-}" ]]; then info "Log file: ${LOG_FILE}"; fi
+
+	# 5. Acquire the runtime build lock.
 	acquire_lock
 
-	# Manage source
+	# 6. Resolve the requested version.
+	resolve_version "${sel_type}" "${SELECTED_REF}"
+	info "Selected backend: ${SELECTED_BACKEND}"
+
+	# 7. Prepare or update the managed source repository.
 	manage_source
 
-	# Configure build after source checkout so options can be verified for revision
+	# 8. Configure and execute the build.
 	configure_build
 
-	# Compute build fingerprint
+	# 9. Validate and publish the release.
 	compute_build_fingerprint
-
-	# Execute build
 	execute_build
 
 	info "=== Build completed successfully ==="
