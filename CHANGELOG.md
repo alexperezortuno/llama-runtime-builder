@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.0-fix.5.B] - 2024-12-20
+
+- Implement cryptographic binary integrity verification for release reuse (DEF-011). Builder now verifies `llama-server` SHA256 against stored metadata and re-validates via `--version`/`--help` before reuse.
+- Fix race condition in source preparation (DEF-009) by acquiring global builder lock before any mutable repository operations (clone/fetch/checkout).
+- Enhance publication safety with safe backups and atomic directory replacement (via `.backup-release-*` and `.tmp-release-*` staging).
+- Support portable SHA256 calculation across Linux (`sha256sum`) and macOS (`shasum -a 256`).
+- Add 32 focused regression tests covering concurrent locking, metadata schema versioning, SHA256 integrity variants, commit/fingerprint mismatch, validation status, and atomic publication.
+- All 121 Bats tests pass; shellcheck, shfmt, bash -n validation pass.
+
 ## [0.1.0-fix.4] - 2026-12-18
 
 - Fix backend-aware CMake toolchain verification (DEF-010) that caused post-CMake execution failure on Metal and CPU builds when CUDA compiler entries were absent from CMakeCache.txt.
