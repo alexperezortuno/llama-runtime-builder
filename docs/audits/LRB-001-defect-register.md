@@ -1,8 +1,9 @@
 # LRB-001 Defect Register — Consolidated Audit
 
 Generated: 2026-12-18
+Updated: 2026-12-20 (LRB-001.FIX.5.B implemented; DEF-009 and DEF-011 closed)
 Baseline: branch `feature/LRB-001.FIX.5.A`, commit `09730ae`
-Test suite: 89/89 Bats tests passing
+Test suite: 121/121 Bats tests passing (89 audit baseline + 32 FIX.5.B tests)
 Static checks: `bash -n`, `shellcheck -S warning`, `shfmt -d` all PASS
 MkDocs: `mkdocs build --strict` PASS
 
@@ -580,9 +581,12 @@ For SHA: qualified ref `refs/tags/b13448` won't match SHA regex, so no conflict.
 
 ## DEF-009 — Source Preparation Before Lock Acquisition
 
-**Status**: CONFIRMED
+**Status**: CLOSED
 **Severity**: CRITICAL
 **Confidence**: HIGH
+
+### Resolution (LRB-001.FIX.5.B)
+`main` now acquires the runtime lock before version resolution and any mutable source operation. Source preparation cannot run concurrently for the same runtime. Regression tests `fix5b-01` through `fix5b-12` cover lock ordering, concurrency, failure cleanup, and preserved stale-lock protections.
 
 ### Affected Functions
 - `main` (llama-builder.sh:1824) — call order
@@ -697,9 +701,12 @@ Do not reopen without new evidence.
 
 ## DEF-011 — Release Reuse Without Binary Integrity Verification
 
-**Status**: CONFIRMED
+**Status**: CLOSED
 **Severity**: HIGH
 **Confidence**: HIGH
+
+### Resolution (LRB-001.FIX.5.B)
+`validate_existing_artifact` now validates metadata JSON, schema version `1`, `BUILD_VERIFIED` status, commit and fingerprint match, stored SHA256 format, independent binary SHA256, and binary smoke tests before any reuse. Regression tests `fix5b-13` through `fix5b-32` cover valid reuse, corruption, truncation, schema mismatch, commit/fingerprint mismatch, validation status, SHA256 calculation failure, sentinel execution prevention, and atomic replacement.
 
 ### Affected Functions
 - `verify_existing_release` (llama-builder.sh:1222)
@@ -869,17 +876,17 @@ None
 | DEF-006 | Misleading reference resolution diagnostics | CONFIRMED | MEDIUM | HIGH |
 | DEF-007 | Subshell error propagation | CONFIRMED | HIGH | HIGH |
 | DEF-008 | Qualified Git references | CONFIRMED | MEDIUM | HIGH |
-| DEF-009 | Source preparation before lock acquisition | CONFIRMED | CRITICAL | HIGH |
+| DEF-009 | Source preparation before lock acquisition | CLOSED | CRITICAL | HIGH |
 | DEF-010 | Unconditional CUDA cache verification | CLOSED | — | HIGH |
-| DEF-011 | Release reuse without binary integrity verification | CONFIRMED | HIGH | HIGH |
+| DEF-011 | Release reuse without binary integrity verification | CLOSED | HIGH | HIGH |
 | DEF-012 | Unpinned upstream UI assets | PARTIALLY_CONFIRMED | MEDIUM | MEDIUM |
 
 ### Severity Distribution
-- CRITICAL: 1 (DEF-009)
-- HIGH: 6 (DEF-001, DEF-002, DEF-004, DEF-005, DEF-007, DEF-011)
+- CRITICAL: 1 (DEF-009 — CLOSED)
+- HIGH: 6 (DEF-001, DEF-002, DEF-004, DEF-005, DEF-007, DEF-011 — DEF-011 CLOSED)
 - MEDIUM: 4 (DEF-003, DEF-006, DEF-008, DEF-012)
 - LOW: 0
-- CLOSED: 1 (DEF-010)
+- CLOSED: 3 (DEF-009, DEF-010, DEF-011)
 
 ---
 
@@ -896,7 +903,8 @@ None
 | FIX.2 (toolchain detection) | 13 | Good |
 | FIX.3 (cross-platform init) | 9 | Good |
 | FIX.4 (backend-aware verification) | 19 | Good |
-| **Total** | **89** | **Good for implemented fixes; gaps for open defects** |
+| FIX.5.B (integrity and locking) | 32 | Good |
+| **Total** | **121** | **Good for implemented fixes; gaps for open defects** |
 
 ### Missing Coverage for Open Defects
 | Defect | Missing Tests |
@@ -907,8 +915,6 @@ None
 | DEF-005 | Real timeout enforcement, retry logic, partial clone cleanup |
 | DEF-006/007 | Network error vs unknown ref in `resolve_ref`, subshell error capture |
 | DEF-008 | Qualified ref resolution |
-| DEF-009 | Concurrent source prep race |
-| DEF-011 | Binary integrity on reuse |
 | DEF-012 | UI asset reproducibility |
 
 ---
@@ -956,8 +962,9 @@ None
 | `bash -n llama-builder.sh` | 0 | PASS |
 | `shellcheck -S warning llama-builder.sh` | 0 | PASS |
 | `shfmt -d llama-builder.sh` | 0 | PASS (no changes) |
-| `npx --no-install bats tests/lrb.bats` | 0 | **89/89 PASS** |
+| `npx --no-install bats tests/lrb.bats` | 0 | **121/121 PASS** |
 | `mkdocs build --strict` | 0 | PASS |
+| `git diff --check` | 0 | PASS |
 
 ---
 

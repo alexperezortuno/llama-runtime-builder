@@ -76,7 +76,27 @@ sudo apt install jq  # or brew install jq
 
 **Cause**: Previous build crashed or still running
 
-**Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running.
+**Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running. Active locks are never removed automatically by age or dead owner PID.
+
+### Release reuse rejected due to integrity verification
+
+**Error**: `Binary SHA256 mismatch ...` or `Invalid JSON metadata ...` or `Unsupported metadata schema_version ...`
+
+**Cause**: LRB-001.FIX.5.B verifies existing releases before reuse. A modified, truncated, or mismatched binary, malformed metadata, unsupported schema version, commit/fingerprint mismatch, or non-`BUILD_VERIFIED` validation status is rejected.
+
+**Solution**: Rebuild with `--force` if the existing release should be replaced:
+```bash
+./llama-builder.sh --latest --force
+```
+Corrupted executables are never executed during verification.
+
+### Linux CUDA RUNPATH contains trailing colon
+
+**Error**: `readelf -d llama-server | grep RUNPATH` shows a trailing `:` (empty path component).
+
+**Cause**: DEF-003, tracked for physical operator validation; the builder does not modify ELF RUNPATH post-build.
+
+**Solution**: Validate on a physical Linux CUDA build and address via the planned reproducibility/security work. Do not deploy a binary with an empty RUNPATH component.
 
 ### Invalid or missing compiler override
 

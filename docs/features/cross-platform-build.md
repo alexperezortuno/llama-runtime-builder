@@ -16,6 +16,14 @@ Implements a lightweight, cross-platform Bash utility for building and storing v
 8. **Publication**: Atomic staging + move, metadata generation
 9. **Cleanup**: Lock release, temp dir removal
 
+## Verified Release Integrity and Concurrency Locking (LRB-001.FIX.5.B)
+
+- **Lock ordering (DEF-009)**: For non-dry-run builds, the runtime lock is acquired before version resolution and any mutable source operation. Concurrent invocations targeting the same runtime serialize safely.
+- **Release reuse verification (DEF-011)**: `verify_existing_release` and `verify_existing_build` validate metadata JSON, schema version `1`, `BUILD_VERIFIED` status, resolved commit, build fingerprint, stored binary SHA256 format, independently calculated binary SHA256, and binary `--version`/`--help` smoke tests before reuse. Any mismatch triggers rebuild or failure.
+- **Portable SHA256**: `sha256_file` uses `sha256sum` when available and falls back to `shasum -a 256` on macOS.
+- **Publication safety**: `stage_release` validates into a temporary directory, preserves an existing release as a backup for `--force`, and restores the backup if replacement publication fails.
+- **Lock safety**: Lock directories are never auto-removed solely by age or dead PID. Ownership token checks prevent non-owners from releasing a lock.
+
 ## CLI Contract
 
 ```bash
@@ -112,9 +120,12 @@ Identical effective toolchains produce deterministic fingerprints. Different eff
 | `toolchain_matches_cmake_cache` | Predicate: CMake cache matches intended toolchain |
 | `verify_toolchain_match` | Strict verification with diagnostics after CMake config |
 | `execute_build` | Run CMake configure and build |
+| `validate_existing_artifact` | Validate metadata, SHA256, and binary smoke tests before reuse |
 | `validate_build` | Binary smoke tests + SHA256 |
-| `stage_release` | Atomic publish with metadata |
+| `stage_release` | Atomic publish with metadata, backup, and rollback |
+| `sha256_file` | Portable SHA256 calculation (`sha256sum` / `shasum`) |
 | `acquire_lock` | Portable concurrent build lock |
+| `release_lock` | Release lock only when owned by this invocation |
 
 ## Platform-specific Build Configuration
 
