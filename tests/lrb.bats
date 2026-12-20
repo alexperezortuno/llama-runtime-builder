@@ -11,7 +11,25 @@ setup() {
 }
 
 teardown() {
+    if [[ -n "${FIX5B_BG_PIDS:-}" ]]; then
+        for pid in ${FIX5B_BG_PIDS}; do
+            kill "${pid}" 2>/dev/null || true
+        done
+    fi
     rm -rf "${TEST_RUNTIME_HOME}"
+}
+
+# Portable SHA256 helper for fixtures and assertions (Linux sha256sum / macOS shasum).
+sha256_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "${file}" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "${file}" | cut -d' ' -f1
+    else
+        echo "ERROR: Neither sha256sum nor shasum found." >&2
+        return 1
+    fi
 }
 
 # Create mocked CLI tools used by full-script dry-run tests.
@@ -528,7 +546,7 @@ exit 0
 EOF
     chmod +x "${release_dir}/llama-server"
     local old_sha old_meta
-    old_sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    old_sha=$(sha256_file "${release_dir}/llama-server")
     old_meta=$(cat "${release_dir}/metadata.json")
 
     run bash -c '
@@ -560,7 +578,7 @@ EOF
     [ "$status" -ne 0 ]
     [ -d "${release_dir}" ]
     local new_sha new_meta
-    new_sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    new_sha=$(sha256_file "${release_dir}/llama-server")
     new_meta=$(cat "${release_dir}/metadata.json")
     [ "${new_sha}" = "${old_sha}" ]
     [ "${new_meta}" = "${old_meta}" ]
@@ -576,7 +594,7 @@ EOF
     echo "old-release-binary" > "${release_dir}/llama-server"
     chmod +x "${release_dir}/llama-server"
     local old_sha old_meta
-    old_sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    old_sha=$(sha256_file "${release_dir}/llama-server")
     old_meta=$(cat "${release_dir}/metadata.json")
 
     cat > "${new_build_dir}/llama-server" <<'EOF'
@@ -625,7 +643,7 @@ EOF
     [[ "$output" =~ "Publication failed; restoring previous release" ]]
     [ -d "${release_dir}" ]
     local new_sha new_meta
-    new_sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    new_sha=$(sha256_file "${release_dir}/llama-server")
     new_meta=$(cat "${release_dir}/metadata.json")
     [ "${new_sha}" = "${old_sha}" ]
     [ "${new_meta}" = "${old_meta}" ]
@@ -821,7 +839,7 @@ EOF
     mkdir -p "${TEST_RUNTIME_HOME}/releases"
     echo "keep" > "${TEST_RUNTIME_HOME}/releases/sentinel-file"
     local before
-    before=$(sha256sum "${TEST_RUNTIME_HOME}/releases/sentinel-file" | cut -d' ' -f1)
+    before=$(sha256_file "${TEST_RUNTIME_HOME}/releases/sentinel-file")
 
     run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --dry-run --latest --backend cpu --output "${TEST_RUNTIME_HOME}"
     [ "$status" -eq 0 ]
@@ -831,7 +849,7 @@ EOF
     [ ! -d "${TEST_RUNTIME_HOME}/logs" ]
     [ -f "${TEST_RUNTIME_HOME}/releases/sentinel-file" ]
     local after
-    after=$(sha256sum "${TEST_RUNTIME_HOME}/releases/sentinel-file" | cut -d' ' -f1)
+    after=$(sha256_file "${TEST_RUNTIME_HOME}/releases/sentinel-file")
     [ "${before}" = "${after}" ]
 }
 
@@ -876,15 +894,15 @@ EOF
     chmod +x "${fake_home}/AI/runtime/bin/llama-server"
     echo "larm-config-original" > "${fake_home}/AI/runtime/config.yaml"
     local orig_bin_sha orig_config_sha
-    orig_bin_sha=$(sha256sum "${fake_home}/AI/runtime/bin/llama-server" | cut -d' ' -f1)
-    orig_config_sha=$(sha256sum "${fake_home}/AI/runtime/config.yaml" | cut -d' ' -f1)
+    orig_bin_sha=$(sha256_file "${fake_home}/AI/runtime/bin/llama-server")
+    orig_config_sha=$(sha256_file "${fake_home}/AI/runtime/config.yaml")
 
     run env HOME="${fake_home}" PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --dry-run --latest --backend cpu --output "${fake_home}/AI/runtime"
     [ "$status" -eq 0 ]
 
     local new_bin_sha new_config_sha
-    new_bin_sha=$(sha256sum "${fake_home}/AI/runtime/bin/llama-server" | cut -d' ' -f1)
-    new_config_sha=$(sha256sum "${fake_home}/AI/runtime/config.yaml" | cut -d' ' -f1)
+    new_bin_sha=$(sha256_file "${fake_home}/AI/runtime/bin/llama-server")
+    new_config_sha=$(sha256_file "${fake_home}/AI/runtime/config.yaml")
     [ "${orig_bin_sha}" = "${new_bin_sha}" ]
     [ "${orig_config_sha}" = "${new_config_sha}" ]
 }
@@ -2107,7 +2125,7 @@ create_fix5b_release() {
     mkdir -p "${release_dir}"
     make_fix5b_binary "${release_dir}/llama-server"
     local sha
-    sha=$(sha256sum "${release_dir}/llama-server" | cut -d' ' -f1)
+    sha=$(sha256_file "${release_dir}/llama-server")
     write_fix5b_metadata "${release_dir}/metadata.json" "${sha}" "${commit}" "${fingerprint}"
 }
 
@@ -2118,7 +2136,7 @@ create_fix5b_build() {
     mkdir -p "${build_dir}/bin"
     make_fix5b_binary "${build_dir}/bin/llama-server"
     local sha
-    sha=$(sha256sum "${build_dir}/bin/llama-server" | cut -d' ' -f1)
+    sha=$(sha256_file "${build_dir}/bin/llama-server")
     write_fix5b_metadata "${build_dir}/metadata.json" "${sha}" "${commit}" "${fingerprint}"
 }
 
@@ -2398,6 +2416,7 @@ create_fix5b_build() {
     local ready_a="${TEST_RUNTIME_HOME}/ready_a"
     local release_a="${TEST_RUNTIME_HOME}/release_a"
     local started_b="${TEST_RUNTIME_HOME}/started_b"
+    local attempt_b="${TEST_RUNTIME_HOME}/attempt_b"
     local done_a="${TEST_RUNTIME_HOME}/done_a"
     local done_b="${TEST_RUNTIME_HOME}/done_b"
 
@@ -2412,6 +2431,7 @@ create_fix5b_build() {
         touch "$5"
     ' _ "${runtime}" "${ready_a}" "${release_a}" "${mutation}" "${done_a}" &
     local pid_a=$!
+    FIX5B_BG_PIDS="${pid_a}"
 
     local i=0
     while [ $i -lt 100 ] && [ ! -f "${ready_a}" ]; do
@@ -2420,16 +2440,25 @@ create_fix5b_build() {
     done
     [ -f "${ready_a}" ]
 
-    bash -c '
+    LLAMA_LOCK_TIMEOUT=5 bash -c '
         source "$LRB_SCRIPT"
         STATE_DIR="$1/state"
-        touch "$2"
+        LOCK_FILE="$STATE_DIR/locks/build.lock"
+        attempt_file="$2"
+        mkdir() {
+            if [ "$1" = "${LOCK_FILE}" ]; then
+                touch "${attempt_file}"
+            fi
+            command mkdir "$@"
+        }
+        touch "$3"
         acquire_lock
-        echo B >> "$3"
+        echo B >> "$4"
         release_lock
-        touch "$4"
-    ' _ "${runtime}" "${started_b}" "${mutation}" "${done_b}" &
+        touch "$5"
+    ' _ "${runtime}" "${attempt_b}" "${started_b}" "${mutation}" "${done_b}" &
     local pid_b=$!
+    FIX5B_BG_PIDS="${FIX5B_BG_PIDS} ${pid_b}"
 
     i=0
     while [ $i -lt 100 ] && [ ! -f "${started_b}" ]; do
@@ -2437,12 +2466,23 @@ create_fix5b_build() {
         i=$((i + 1))
     done
     [ -f "${started_b}" ]
+
+    i=0
+    while [ $i -lt 100 ] && [ ! -f "${attempt_b}" ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    [ -f "${attempt_b}" ]
+
+    # B attempted lock acquisition while A still owns the lock.
+    [ "$(sed -n 's/^pid=//p' "${runtime}/state/locks/build.lock/owner")" = "${pid_a}" ]
     [ ! -f "${mutation}" ]
     [ ! -f "${done_b}" ]
 
     touch "${release_a}"
     wait "${pid_a}"
     wait "${pid_b}"
+    FIX5B_BG_PIDS=""
     [ "$(sed -n '1p' "${mutation}")" = "A" ]
     [ "$(sed -n '2p' "${mutation}")" = "B" ]
     [ "$(wc -l < "${mutation}" | tr -d ' ')" = "2" ]
@@ -2839,4 +2879,279 @@ create_fix5b_build() {
     '
     [ "$status" -ne 0 ]
     [[ "$output" =~ "Invalid JSON metadata" ]]
+}
+
+@test "fix5b-21: unsupported metadata schema version is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    local sha
+    sha=$(sha256_file "${release_dir}/llama-server")
+    write_fix5b_metadata "${release_dir}/metadata.json" "${sha}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}" 2
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Unsupported metadata schema_version" ]]
+}
+
+@test "fix5b-22: missing stored binary SHA256 is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    jq 'del(.binary_sha256)' "${release_dir}/metadata.json" > "${release_dir}/metadata.tmp"
+    mv "${release_dir}/metadata.tmp" "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Missing binary_sha256" ]]
+}
+
+@test "fix5b-23: malformed stored binary SHA256 is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    jq '.binary_sha256 = "not-a-valid-sha256"' "${release_dir}/metadata.json" > "${release_dir}/metadata.tmp"
+    mv "${release_dir}/metadata.tmp" "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Malformed stored binary_sha256" ]]
+}
+
+@test "fix5b-24: incorrect stored SHA256 with unchanged binary is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    local actual_sha before_sha zero_sha
+    actual_sha=$(sha256_file "${release_dir}/llama-server")
+    before_sha="${actual_sha}"
+    zero_sha=$(printf '%064d' 0)
+    jq --arg sha "${zero_sha}" '.binary_sha256 = $sha' "${release_dir}/metadata.json" > "${release_dir}/metadata.tmp"
+    mv "${release_dir}/metadata.tmp" "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Binary SHA256 mismatch" ]]
+    [ "$(sha256_file "${release_dir}/llama-server")" = "${before_sha}" ]
+    [ "${before_sha}" != "${zero_sha}" ]
+}
+
+@test "fix5b-25: resolved commit mismatch is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_OTHER_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Resolved commit mismatch" ]]
+}
+
+@test "fix5b-26: build fingerprint mismatch is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="deadbeefdeadbeef"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Build fingerprint mismatch" ]]
+}
+
+@test "fix5b-27: unexpected validation status is rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    jq '.validation_status = "BUILD_FAILED"' "${release_dir}/metadata.json" > "${release_dir}/metadata.tmp"
+    mv "${release_dir}/metadata.tmp" "${release_dir}/metadata.json"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Unexpected validation_status" ]]
+}
+
+@test "fix5b-28: SHA256 calculation failure is reported and rejected" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        sha256_file() { return 1; }
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Failed to calculate SHA256" ]]
+}
+
+@test "fix5b-29: corrupted executable is never executed" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    local sentinel="${TEST_RUNTIME_HOME}/executed-sentinel"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    cat > "${release_dir}/llama-server" <<'EOF'
+#!/bin/sh
+touch "${SENTINEL_FILE}"
+exit 0
+EOF
+    chmod +x "${release_dir}/llama-server"
+
+    run env SENTINEL_FILE="${sentinel}" bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        verify_existing_release "'"${release_dir}"'"
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Binary SHA256 mismatch" ]]
+    [ ! -f "${sentinel}" ]
+}
+
+@test "fix5b-30: invalid artifact is never reported as reused" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    echo "# corrupted" >> "${release_dir}/llama-server"
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        STATE_DIR="'"${runtime}/state"'"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=test-build
+        FORCE_BUILD=false
+        cmake() { return 1; }
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    [[ ! "$output" =~ "Existing verified release found" ]]
+    [[ ! "$output" =~ "Reused release SHA256" ]]
+    [[ "$output" =~ "Binary SHA256 mismatch" ]]
+}
+
+@test "fix5b-31: valid replacement publication replaces the previous release" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    local new_build="${TEST_RUNTIME_HOME}/newbuild"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    mkdir -p "${new_build}"
+    cat > "${new_build}/llama-server" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "llama-server replacement-version"
+    exit 0
+fi
+if [ "$1" = "--help" ]; then
+    echo "usage: llama-server"
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "${new_build}/llama-server"
+    local new_sha
+    new_sha=$(sha256_file "${new_build}/llama-server")
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        STATE_DIR="'"${runtime}/state"'"
+        LOG_FILE=""
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        PLATFORM_COMPILER="GCC 13.3.0"
+        SELECTED_BACKEND=cpu
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        RESOLVED_TAG=b100
+        REQUESTED_REFERENCE=latest
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=test-build
+        BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF)
+        FORCE_BUILD=true
+        cmake() { echo "cmake version 3.28.3"; }
+        stage_release "'"${new_build}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ "$(sha256_file "${release_dir}/llama-server")" = "${new_sha}" ]
+    [ "$(jq -r '.binary_sha256' "${release_dir}/metadata.json")" = "${new_sha}" ]
+    [ -z "$(find "${runtime}/releases" -maxdepth 1 -name '.backup-release-*' -print)" ]
+    [ -z "$(find "${runtime}/releases" -maxdepth 1 -name '.tmp-release-*' -print)" ]
+}
+
+@test "fix5b-32: invalid metadata is not silently regenerated" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    local release_dir="${runtime}/releases/test-build"
+    create_fix5b_release "${release_dir}" "${FIX5B_COMMIT}" "${FIX5B_FINGERPRINT}"
+    echo "{ invalid json" > "${release_dir}/metadata.json"
+    local before
+    before=$(cat "${release_dir}/metadata.json")
+
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        STATE_DIR="'"${runtime}/state"'"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=test-build
+        FORCE_BUILD=false
+        cmake() { return 1; }
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Invalid JSON metadata" ]]
+    [[ ! "$output" =~ "Existing verified release found" ]]
+    [ "$(cat "${release_dir}/metadata.json")" = "${before}" ]
 }
