@@ -121,11 +121,27 @@ CC=/usr/bin/gcc-12 ./llama-builder.sh --latest --backend cuda
 
 **Solution**: Install CUDA Toolkit from https://developer.nvidia.com/cuda-downloads or specify CPU backend.
 
-### GitHub API rate limit
+### GitHub API rate limit or transport failure
 
-**Error**: `Failed to fetch releases from GitHub API`
+**Error**: `GitHub API rate limit or access restriction (HTTP 403)` or `Failed to fetch latest release from GitHub API (transport error, ...)`
 
-**Solution**: Wait and retry, or use `--ref` with a specific tag.
+**Cause**: The optional `github` release provider uses the GitHub REST API and is subject to rate limits and network failures. An explicitly selected provider never falls back silently to `git`.
+
+**Solution**: Wait and retry, or use the default Git provider:
+```bash
+./llama-builder.sh --latest --release-provider git
+# or
+LLAMA_RELEASE_PROVIDER=git ./llama-builder.sh --latest
+```
+A GitHub token is not required. If `GITHUB_TOKEN` is set, it is sent only to the GitHub API and is never logged.
+
+### Git tag resolution failure
+
+**Error**: `Failed to list upstream tags: ...` or `No b-prefixed release tags found in upstream repository.`
+
+**Cause**: The default `git` provider could not inspect remote tags, or no valid `bNNNN` tag exists.
+
+**Solution**: Verify network access to the upstream repository or use a compatible Git mirror. Bounded timeouts and retries apply (`GIT_TIMEOUT`, `GIT_RETRY`). The `git` provider does not require `curl` or authentication for public repositories.
 
 ### Source directory not official repository
 
