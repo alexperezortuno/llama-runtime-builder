@@ -1972,15 +1972,15 @@ EOF
     local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
     make_fix3_mock_bin "${mock_bin}" "Darwin"
     local run_args=(--latest --backend metal --output "${TEST_RUNTIME_HOME}/runtime" --dry-run)
-    
+
     out1=$(env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" "${run_args[@]}" 2>&1)
     fp1=$(echo "$out1" | grep "Build fingerprint:" | sed 's/.*Build fingerprint: //')
     id1=$(echo "$out1" | grep "Build ID:" | sed 's/.*Build ID: //')
-    
+
     out2=$(env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" "${run_args[@]}" 2>&1)
     fp2=$(echo "$out2" | grep "Build fingerprint:" | sed 's/.*Build fingerprint: //')
     id2=$(echo "$out2" | grep "Build ID:" | sed 's/.*Build ID: //')
-    
+
     [ -n "$fp1" ]
     [ "$fp1" = "$fp2" ]
     [ -n "$id1" ]
@@ -1997,7 +1997,7 @@ EOF
     [[ ! "$output" =~ "CMAKE_CUDA_HOST_COMPILER" ]]
     [[ ! "$output" =~ "CMAKE_CUDA_ARCHITECTURES" ]]
     [[ ! "$output" =~ "GGML_CUDA=ON" ]]
-    
+
     # CPU
     local cpu_mock_bin="${TEST_RUNTIME_HOME}/cpu_mock_bin"
     make_fix3_mock_bin "${cpu_mock_bin}" "Linux"
@@ -2026,7 +2026,7 @@ EOF
     run env PATH="${mock_bin}:${PATH}" bash "${LRB_SCRIPT}" --latest --backend metal --dry-run --output "${TEST_RUNTIME_HOME}/r1"
     [ "$status" -eq 0 ]
     [[ ! "$output" =~ "unbound variable" ]]
-    
+
     # CPU
     make_fix3_mock_bin "${mock_bin}" "Linux"
     run env PATH="${mock_bin}:${PATH}" bash -c '
@@ -3615,4 +3615,240 @@ EOF
     [[ "$output" =~ "Invalid JSON metadata" ]]
     [[ ! "$output" =~ "Existing verified release found" ]]
     [ "$(cat "${release_dir}/metadata.json")" = "${before}" ]
+}
+
+# ============================================================================
+# LRB-001.FIX.5.C Regression Tests (fix5c-r12-01 through fix5c-r12-22)
+# ============================================================================
+
+@test "fix5c-r12-01: remote_ls_remote succeeds on valid refs output" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b1"; return 0; }
+        remote_ls_remote "refs/tags/b1"
+        [ "$REMOTE_LS_OUT" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b1" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-02: remote_ls_remote returns 1 on empty output" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo ""; return 0; }
+        remote_ls_remote "refs/tags/missing"
+    '
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r12-03: remote_ls_remote returns 2 on transport failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { return 128; }
+        remote_ls_remote "refs/tags/b1"
+    '
+    [ "$status" -eq 2 ]
+}
+
+@test "fix5c-r12-04: remote_ls_remote returns 3 on malformed output bad sha length" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "shortsha refs/tags/b1"; return 0; }
+        remote_ls_remote "refs/tags/b1"
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-05: remote_ls_remote returns 3 on malformed output invalid ref name" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 invalid-ref"; return 0; }
+        remote_ls_remote "invalid-ref"
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-06: remote_ls_remote returns 3 on contradictory duplicate refs" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b1"
+            echo "1111111111111111111111111111111111111111 refs/tags/b1"
+            return 0
+        }
+        remote_ls_remote "refs/tags/b1"
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-07: remote_ls_remote handles empty query argument safely" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 HEAD"; return 0; }
+        remote_ls_remote ""
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-08: remote_ls_remote handles multiple query patterns correctly" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b1"
+            echo "1111111111111111111111111111111111111111 refs/heads/main"
+            return 0
+        }
+        remote_ls_remote "refs/tags/b1" "refs/heads/main"
+        [ -n "$REMOTE_LS_OUT" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-09: resolve_tag_ref resolves lightweight tag correctly" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b100"
+            return 0
+        }
+        commit=$(resolve_tag_ref "b100")
+        [ "$commit" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-10: resolve_tag_ref resolves annotated tag peeled commit correctly" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b100"
+            echo "2222222222222222222222222222222222222222 refs/tags/b100^{}"
+            return 0
+        }
+        commit=$(resolve_tag_ref "b100")
+        [ "$commit" = "2222222222222222222222222222222222222222" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-11: resolve_tag_ref returns 1 when tag is absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo ""; return 0; }
+        resolve_tag_ref "missing"
+    '
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r12-12: resolve_tag_ref returns 2 on transport failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { return 128; }
+        resolve_tag_ref "b100"
+    '
+    [ "$status" -eq 2 ]
+}
+
+@test "fix5c-r12-13: resolve_tag_ref returns 3 on malformed peeled without base response" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "2222222222222222222222222222222222222222 refs/tags/b100^{}"
+            return 0
+        }
+        resolve_tag_ref "b100"
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-14: resolve_branch_ref resolves valid branch correctly" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/heads/main"
+            return 0
+        }
+        commit=$(resolve_branch_ref "main")
+        [ "$commit" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-15: resolve_branch_ref returns 1 when branch is absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo ""; return 0; }
+        resolve_branch_ref "missing"
+    '
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r12-16: resolve_branch_ref returns 2 on transport failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { return 128; }
+        resolve_branch_ref "main"
+    '
+    [ "$status" -eq 2 ]
+}
+
+@test "fix5c-r12-17: resolve_branch_ref returns 3 on malformed response" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "badresponse"; return 0; }
+        resolve_branch_ref "main"
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-18: resolve_nightly resolves default HEAD reference correctly" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 HEAD"
+            echo "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/heads/main"
+            return 0
+        }
+        resolve_nightly
+        [ "$RESOLVED_COMMIT" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-19: resolve_nightly returns 1 when HEAD is absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo ""; return 0; }
+        resolve_nightly
+    '
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r12-20: resolve_nightly returns 2 on transport failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { return 128; }
+        resolve_nightly
+    '
+    [ "$status" -eq 2 ]
+}
+
+@test "fix5c-r12-21: resolve_nightly returns 3 on malformed response" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() { echo "invalid HEAD"; return 0; }
+        resolve_nightly
+    '
+    [ "$status" -eq 3 ]
+}
+
+@test "fix5c-r12-22: validate_remote_ls_response correctly filters valid and invalid formats" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        validate_remote_ls_response "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 HEAD"
+        validate_remote_ls_response "e3b0c44298fc1c149afbf4c8996fb92427ae41e4 refs/tags/b1"
+        rc=0
+        validate_remote_ls_response "shortsha refs/tags/b1" || rc=$?
+        [ "$rc" -eq 3 ]
+    '
+    [ "$status" -eq 0 ]
 }
