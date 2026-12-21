@@ -109,6 +109,49 @@ sha256_file() {
 }
 
 # ============================================================================
+# Network configuration validation (DEF-017)
+# ============================================================================
+# Validate bounded network settings before any network operation or runtime
+# mutation. Accepts decimal integers only. Never evaluates raw input as a Bash
+# arithmetic expression, so malformed, oversized, or expression-like values
+# cannot execute or overflow.
+validate_network_config() {
+	local spec var_name default_value min max value norm n
+	for spec in \
+		"GIT_TIMEOUT 60 1 3600" \
+		"GIT_RETRY 3 1 10" \
+		"GIT_RETRY_DELAY 1 0 60" \
+		"HTTP_CONNECT_TIMEOUT 10 1 300" \
+		"HTTP_MAX_TIME 30 1 3600"; do
+		read -r var_name default_value min max <<<"${spec}"
+		value="${!var_name:-}"
+		if [[ -z "${value}" ]]; then value="${default_value}"; fi
+
+		if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+			error "Invalid ${var_name}='${value}': must be a decimal integer between ${min} and ${max}."
+			return 1
+		fi
+
+		# Strip leading zeros so values are never interpreted as octal.
+		norm="${value#"${value%%[!0]*}"}"
+		if [[ -z "${norm}" ]]; then norm=0; fi
+
+		# Reject oversized input before any arithmetic (max has at most 4 digits).
+		if [[ ${#norm} -gt ${#max} ]]; then
+			error "Invalid ${var_name}='${value}': out of range (${min}-${max})."
+			return 1
+		fi
+
+		n=$((10#${norm}))
+		if [[ ${n} -lt ${min} || ${n} -gt ${max} ]]; then
+			error "Invalid ${var_name}='${value}': out of range (${min}-${max})."
+			return 1
+		fi
+	done
+	return 0
+}
+
+# ============================================================================
 # Bounded network execution helpers (DEF-005, FIX-07)
 # ============================================================================
 # Portable bounded execution: prefer GNU timeout (Linux) or gtimeout (macOS
@@ -245,17 +288,61 @@ run_network_git_logged() {
 	return ${rc}
 }
 
+# Validate stdout of git ls-remote: each non-empty line must have exactly 2 fields
+# (40-hex SHA and ref name starting with refs/ or HEAD), with no contradictory duplicate refs.
+validate_remote_ls_response() {
+	local out="$1"
+	[[ -z "${out}" ]] && return 0
+	printf '%s\n' "${out}" | awk '
+		NF == 0 { next }
+		NF != 2 { exit 3 }
+		length($1) != 40 || $1 !~ /^[0-9a-f]+$/ { exit 3 }
+		$2 !~ /^(HEAD|refs\/.+)$/ { exit 3 }
+		{
+			if (($2 in seen) && seen[$2] != $1) {
+				exit 3
+			}
+			seen[$2] = $1
+		}
+	'
+	return $?
+}
+
 # Query remote refs with bounded execution. Sets REMOTE_LS_OUT and, on
-# transport failure, GIT_REMOTE_ERROR. Returns 0 on success, 2 on transport failure.
+# transport failure, GIT_REMOTE_ERROR. Returns 0 on success, 1 on not found (empty),
+# 2 on transport failure, 3 on invalid/malformed response.
 remote_ls_remote() {
-	local pattern="${1:-}"
+	local pattern_list=""
+	local git_args=("ls-remote" "${UPSTREAM_REPO}")
+	local pattern
+	for pattern in "$@"; do
+		if [[ -n "${pattern}" ]]; then
+			git_args+=("${pattern}")
+			pattern_list="${pattern_list:+${pattern_list} }${pattern}"
+		fi
+	done
+	local pattern_desc="${pattern_list:-<all refs>}"
+
 	REMOTE_LS_OUT=""
 	GIT_REMOTE_ERROR=""
 	local err_file out rc=0
 	err_file=$(mktemp)
-	if out=$(run_git_network "git ls-remote ${pattern:-<all refs>}" ls-remote "${UPSTREAM_REPO}" "${pattern}" 2>"${err_file}"); then
-		REMOTE_LS_OUT="${out}"
+
+	if out=$(run_git_network "git ls-remote ${pattern_desc}" "${git_args[@]}" 2>"${err_file}"); then
 		if [[ -s "${err_file}" ]]; then cat "${err_file}" >&2; fi
+		if [[ -z "${out}" || -z "${out//[[:space:]]/}" ]]; then
+			rm -f "${err_file}"
+			return 1
+		fi
+		if ! validate_remote_ls_response "${out}"; then
+			rm -f "${err_file}"
+			GIT_REMOTE_ERROR="Malformed response from git ls-remote for pattern '${pattern_desc}'."
+			if [[ -n "${GIT_ERROR_FILE:-}" ]]; then
+				printf '%s\n' "${GIT_REMOTE_ERROR}" >>"${GIT_ERROR_FILE}"
+			fi
+			return 3
+		fi
+		REMOTE_LS_OUT="${out}"
 		rm -f "${err_file}"
 		return 0
 	else
@@ -263,7 +350,7 @@ remote_ls_remote() {
 		GIT_REMOTE_ERROR=$(cat "${err_file}" 2>/dev/null || true)
 		rm -f "${err_file}"
 		if [[ -z "${GIT_REMOTE_ERROR}" ]]; then
-			GIT_REMOTE_ERROR="git ls-remote failed for pattern '${pattern:-<all refs>}' (exit ${rc})"
+			GIT_REMOTE_ERROR="git ls-remote failed for pattern '${pattern_desc}' (exit ${rc})"
 		fi
 		if [[ -n "${GIT_ERROR_FILE:-}" ]]; then
 			printf '%s\n' "${GIT_REMOTE_ERROR}" >>"${GIT_ERROR_FILE}"
@@ -698,10 +785,27 @@ resolve_latest_release() {
 # tag, not necessarily the latest official GitHub release.
 resolve_latest_release_git() {
 	info "Resolving latest release from git tags (provider: git)..."
-	if ! remote_ls_remote "refs/tags/b*"; then
+	local status=0
+	remote_ls_remote "refs/tags/b*" || status=$?
+	case "${status}" in
+	0) ;;
+	1)
+		error "No b-prefixed release tags found in upstream repository."
+		return 1
+		;;
+	2)
 		error "Failed to list upstream tags: ${GIT_REMOTE_ERROR}"
 		return 1
-	fi
+		;;
+	3)
+		error "Failed to list upstream tags: malformed response (${GIT_REMOTE_ERROR:-invalid response})."
+		return 1
+		;;
+	*)
+		error "Failed to list upstream tags: unknown status ${status}."
+		return 1
+		;;
+	esac
 
 	local tag
 	tag=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk '
@@ -721,7 +825,29 @@ resolve_latest_release_git() {
 	fi
 
 	RESOLVED_TAG="${tag}"
-	RESOLVED_COMMIT=$(latest_release_has_sha "${RESOLVED_TAG}" || true)
+	local commit tag_status=0
+	commit=$(latest_release_has_sha "${RESOLVED_TAG}") || tag_status=$?
+	case "${tag_status}" in
+	0)
+		RESOLVED_COMMIT="${commit}"
+		;;
+	1)
+		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA: tag not found."
+		return 1
+		;;
+	2)
+		error "Failed to resolve tag ${RESOLVED_TAG}: ${GIT_REMOTE_ERROR}"
+		return 1
+		;;
+	3)
+		error "Failed to resolve tag ${RESOLVED_TAG}: malformed response (${GIT_REMOTE_ERROR:-invalid response})."
+		return 1
+		;;
+	*)
+		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
+		return 1
+		;;
+	esac
 	if [[ -z "${RESOLVED_COMMIT}" ]]; then
 		error "Failed to resolve tag ${RESOLVED_TAG} to commit SHA."
 		return 1
@@ -809,14 +935,32 @@ latest_release_has_sha() {
 
 resolve_nightly() {
 	info "Resolving nightly (default branch HEAD)..."
-	if ! remote_ls_remote "HEAD"; then
-		error "Failed to resolve default branch HEAD: ${GIT_REMOTE_ERROR}"
+	local status=0
+	remote_ls_remote "HEAD" || status=$?
+	case "${status}" in
+	0) ;;
+	1)
+		error "Failed to resolve default branch HEAD: no matching HEAD reference."
 		return 1
-	fi
+		;;
+	2)
+		error "Failed to resolve default branch HEAD: ${GIT_REMOTE_ERROR}"
+		return 2
+		;;
+	3)
+		error "Failed to resolve default branch HEAD: malformed response (${GIT_REMOTE_ERROR:-invalid response})."
+		return 3
+		;;
+	*)
+		error "Failed to resolve default branch HEAD: unknown status ${status}."
+		return 1
+		;;
+	esac
+
 	local commit
-	commit=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
+	commit=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk '$2 == "HEAD" { print $1; exit }')
 	if [[ -z "${commit}" ]]; then
-		error "Failed to resolve default branch HEAD (empty response)."
+		error "Failed to resolve default branch HEAD (no matching HEAD reference)."
 		return 1
 	fi
 	RESOLVED_COMMIT="${commit}"
@@ -904,44 +1048,69 @@ resolve_ref() {
 # Resolve tag reference (lightweight or annotated) using remote_ls_remote
 resolve_tag_ref() {
 	local tag="$1"
-	local sha
-	if ! remote_ls_remote "refs/tags/${tag}"; then
-		return 1
+	local status=0
+	remote_ls_remote "refs/tags/${tag}" "refs/tags/${tag}^{}" || status=$?
+	case "${status}" in
+		0) ;;
+		1) return 1 ;;
+		2) return 2 ;;
+		3) return 3 ;;
+		*) return 3 ;;
+	esac
+
+	local base_ref="refs/tags/${tag}"
+	local peeled_ref="refs/tags/${tag}^{}"
+
+	local base_sha peeled_sha
+	base_sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v r="${base_ref}" '$2 == r { print $1; exit }')
+	peeled_sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v r="${peeled_ref}" '$2 == r { print $1; exit }')
+
+	# If peeled reference exists but base reference does not, reject malformed response
+	if [[ -n "${peeled_sha}" && -z "${base_sha}" ]]; then
+		GIT_REMOTE_ERROR="Malformed response: peeled reference '${peeled_ref}' without base reference '${base_ref}'."
+		return 3
 	fi
-	sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
-	if [[ -z "${sha}" ]]; then
+
+	# If no references match, not found
+	if [[ -z "${base_sha}" && -z "${peeled_sha}" ]]; then
 		return 1
 	fi
 
-	# Check if it's an annotated tag (peeled commit exists)
-	local peeled
-	if remote_ls_remote "refs/tags/${tag}^{}"; then
-		peeled=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
-		if [[ -n "${peeled}" && "${peeled}" =~ ^[0-9a-f]{40}$ ]]; then
-			info "Resolved annotated tag ${tag} to commit ${peeled}"
-			echo "${peeled}"
-			return 0
-		fi
+	# If a peeled reference exists, return its SHA (annotated tag resolved to peeled commit)
+	if [[ -n "${peeled_sha}" ]]; then
+		info "Resolved annotated tag ${tag} to commit ${peeled_sha}"
+		echo "${peeled_sha}"
+		return 0
 	fi
-	info "Resolved lightweight tag ${tag} to commit ${sha}"
-	echo "${sha}"
+
+	# Lightweight tag: return the base SHA
+	info "Resolved lightweight tag ${tag} to commit ${base_sha}"
+	echo "${base_sha}"
 	return 0
 }
 
 # Resolve branch reference using remote_ls_remote
 resolve_branch_ref() {
 	local branch="$1"
+	local status=0
+	remote_ls_remote "refs/heads/${branch}" || status=$?
+	case "${status}" in
+		0) ;;
+		1) return 1 ;;
+		2) return 2 ;;
+		3) return 3 ;;
+		*) return 3 ;;
+	esac
+
+	local ref="refs/heads/${branch}"
 	local sha
-	if ! remote_ls_remote "refs/heads/${branch}"; then
+	sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v r="${ref}" '$2 == r { print $1; exit }')
+	if [[ -z "${sha}" ]]; then
 		return 1
 	fi
-	sha=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk 'NF {print $1; exit}')
-	if [[ -n "${sha}" ]]; then
-		info "Resolved branch ${branch} to commit ${sha}"
-		echo "${sha}"
-		return 0
-	fi
-	return 1
+	info "Resolved branch ${branch} to commit ${sha}"
+	echo "${sha}"
+	return 0
 }
 
 # Resolve commit SHA (full or abbreviated) using native Git operations
@@ -2328,6 +2497,11 @@ main() {
 	if [[ "${SHOW_INFO}" == "true" ]]; then
 		show_info
 		exit 0
+	fi
+
+	# Validate network configuration before any network operation or mutation.
+	if ! validate_network_config; then
+		exit 1
 	fi
 
 	detect_platform
