@@ -36,6 +36,12 @@ nav:
     - Cross-platform Build: features/cross-platform-build.md
   - Tasks:
     - LRB-001: tasks/LRB-001.md
+    - FIX.5.A Audit: tasks/LRB-001.FIX.5.A.md
+    - FIX.5.B Integrity: tasks/LRB-001.FIX.5.B.md
+    - FIX.5.C Resolution: tasks/LRB-001.FIX.5.C.md
+    - FIX.5.D Reproducibility: tasks/LRB-001.FIX.5.D.md
+  - Audits:
+    - Defect Register: audits/LRB-001-defect-register.md
 
 extra:
   version:

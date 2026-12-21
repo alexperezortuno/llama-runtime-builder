@@ -11,6 +11,22 @@
 ./llama-builder.sh --latest --backend cpu
 ```
 
+### Post-CMake execution failure on Metal/CPU builds (`grep` exit 1 / `pipefail`)
+
+**Error**: `+ grep '^CMAKE_CUDA_COMPILER:' CMakeCache.txt ... + exit 1`
+
+**Cause**: (DEF-010 / LRB-001.FIX.4) Toolchain verification unconditionally extracted CUDA compiler entries from `CMakeCache.txt`. Metal and CPU CMake configurations do not contain these entries, causing `grep` to exit 1 and `pipefail` under `set -eo pipefail` to terminate the builder before compilation begins.
+
+**Solution**: Update to 0.1.0-fix.4 or later. Toolchain verification is now backend-aware and only extracts CUDA compiler properties for CUDA builds. Metal and CPU verifications succeed without CUDA entries in `CMakeCache.txt`.
+
+### macOS Metal dry-run fails with `cuda_version: unbound variable`
+
+**Error**: `./llama-builder.sh: line 259: cuda_version: unbound variable`
+
+**Cause**: LRB-001.FIX.2 regression in `detect_platform()`: the Darwin branch did not initialize the local `cuda_version` variable before it was used by `PLATFORM_CUDA_VERSION="${cuda_version}"` under `set -u`. Fixed in LRB-001.FIX.3 by initializing `cuda_version=""` on the macOS branch.
+
+**Solution**: Update to 0.1.0-fix.3 or later. CUDA-specific values remain empty on Metal/CPU paths. Validate syntax with `bash -n llama-builder.sh`.
+
 ### Missing dependencies
 
 **Error**: Lists missing `git`, `cmake`, `ninja`, `curl`, `jq`, or compiler
@@ -60,7 +76,27 @@ sudo apt install jq  # or brew install jq
 
 **Cause**: Previous build crashed or still running
 
-**Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running.
+**Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running. Active locks are never removed automatically by age or dead owner PID.
+
+### Release reuse rejected due to integrity verification
+
+**Error**: `Binary SHA256 mismatch ...` or `Invalid JSON metadata ...` or `Unsupported metadata schema_version ...`
+
+**Cause**: LRB-001.FIX.5.B verifies existing releases before reuse. A modified, truncated, or mismatched binary, malformed metadata, unsupported schema version, commit/fingerprint mismatch, or non-`BUILD_VERIFIED` validation status is rejected.
+
+**Solution**: Rebuild with `--force` if the existing release should be replaced:
+```bash
+./llama-builder.sh --latest --force
+```
+Corrupted executables are never executed during verification.
+
+### Linux CUDA RUNPATH contains trailing colon
+
+**Error**: `readelf -d llama-server | grep RUNPATH` shows a trailing `:` (empty path component).
+
+**Cause**: DEF-003, tracked for physical operator validation; the builder does not modify ELF RUNPATH post-build.
+
+**Solution**: Validate on a physical Linux CUDA build and address via the planned reproducibility/security work. Do not deploy a binary with an empty RUNPATH component.
 
 ### Invalid or missing compiler override
 
@@ -85,11 +121,27 @@ CC=/usr/bin/gcc-12 ./llama-builder.sh --latest --backend cuda
 
 **Solution**: Install CUDA Toolkit from https://developer.nvidia.com/cuda-downloads or specify CPU backend.
 
-### GitHub API rate limit
+### GitHub API rate limit or transport failure
 
-**Error**: `Failed to fetch releases from GitHub API`
+**Error**: `GitHub API rate limit or access restriction (HTTP 403)` or `Failed to fetch latest release from GitHub API (transport error, ...)`
 
-**Solution**: Wait and retry, or use `--ref` with a specific tag.
+**Cause**: The optional `github` release provider uses the GitHub REST API and is subject to rate limits and network failures. An explicitly selected provider never falls back silently to `git`.
+
+**Solution**: Wait and retry, or use the default Git provider:
+```bash
+./llama-builder.sh --latest --release-provider git
+# or
+LLAMA_RELEASE_PROVIDER=git ./llama-builder.sh --latest
+```
+A GitHub token is not required. If `GITHUB_TOKEN` is set, it is sent only to the GitHub API and is never logged.
+
+### Git tag resolution failure
+
+**Error**: `Failed to list upstream tags: ...` or `No b-prefixed release tags found in upstream repository.`
+
+**Cause**: The default `git` provider could not inspect remote tags, or no valid `bNNNN` tag exists.
+
+**Solution**: Verify network access to the upstream repository or use a compatible Git mirror. Bounded timeouts and retries apply (`GIT_TIMEOUT`, `GIT_RETRY`). The `git` provider does not require `curl` or authentication for public repositories.
 
 ### Source directory not official repository
 

@@ -16,6 +16,14 @@ Implements a lightweight, cross-platform Bash utility for building and storing v
 8. **Publication**: Atomic staging + move, metadata generation
 9. **Cleanup**: Lock release, temp dir removal
 
+## Verified Release Integrity and Concurrency Locking (LRB-001.FIX.5.B)
+
+- **Lock ordering (DEF-009)**: For non-dry-run builds, the runtime lock is acquired before version resolution and any mutable source operation. Concurrent invocations targeting the same runtime serialize safely.
+- **Release reuse verification (DEF-011)**: `verify_existing_release` and `verify_existing_build` validate metadata JSON, schema version `1`, `BUILD_VERIFIED` status, resolved commit, build fingerprint, stored binary SHA256 format, independently calculated binary SHA256, and binary `--version`/`--help` smoke tests before reuse. Any mismatch triggers rebuild or failure.
+- **Portable SHA256**: `sha256_file` uses `sha256sum` when available and falls back to `shasum -a 256` on macOS.
+- **Publication safety**: `stage_release` validates into a temporary directory, preserves an existing release as a backup for `--force`, and restores the backup if replacement publication fails.
+- **Lock safety**: Lock directories are never auto-removed solely by age or dead PID. Ownership token checks prevent non-owners from releasing a lock.
+
 ## CLI Contract
 
 ```bash
@@ -67,7 +75,23 @@ The builder resolves each compiler from the standard CMake environment variable 
 - Explicitly selected compiler executables are validated. A missing or non-executable path fails before any build starts. There is no silent fallback.
 - Compiler paths and actual versions are detected from the selected executables.
 - CUDA compiler overrides (`CUDAHOSTCXX`, `CUDACXX`) only affect CUDA backend identity. CPU and Metal build identities are independent of these variables.
+- Optional CUDA values (version, compiler paths, host compiler paths) are initialized empty when CUDA is unavailable, including macOS ARM64. No synthetic CUDA version or path is invented.
+- `ccache` is optional. When absent, CMake compiler launcher arguments are omitted and the build continues.
+- Metal and CPU build configurations omit CUDA compiler arguments (`CMAKE_CUDA_COMPILER`, `CMAKE_CUDA_HOST_COMPILER`, `CMAKE_CUDA_ARCHITECTURES`). CPU configuration explicitly disables CUDA via `-DGGML_CUDA=OFF`.
 - Dry-run reports **intended** compiler paths and versions. Full builds verify the **actual** compiler selection from `CMakeCache.txt` after CMake configuration and fail before compilation on mismatch.
+
+### CMake Toolchain Verification (Backend-Aware)
+
+The builder verifies that the compilers recorded in `CMakeCache.txt` match the intended effective toolchain after CMake configuration:
+
+- **Shared cache extraction helper** (`get_cmake_cache_property`): Extracts properties from `CMakeCache.txt` using `awk` (Bash 3.2+ compatible). Supports `STRING`, `FILEPATH`, and other cache types. Preserves values with spaces and embedded `=` signs. Returns empty for absent optional properties without failing.
+- **All backends**: Effective C compiler (`CMAKE_C_COMPILER`) and C++ compiler (`CMAKE_CXX_COMPILER`) are always validated. Missing required properties or mismatches cause verification failure.
+- **CUDA only**: Also validates `CMAKE_CUDA_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` when requested. Preserves existing CUDA toolchain override behavior.
+- **Metal and CPU**: Do not require CUDA compiler properties. Absence of CUDA entries in `CMakeCache.txt` is expected and non-fatal.
+- **Two verification paths with consistent rules**:
+  - `toolchain_matches_cmake_cache()`: Predicate used by existing-build reuse checks (`verify_existing_build`). Returns success/failure without diagnostics.
+  - `verify_toolchain_match()`: Strict verification used after CMake configuration (`execute_build`). Emits explicit diagnostics identifying backend, cache property, expected value, and actual/missing status. Fail-closed; never silently terminates.
+- **Root cause fixed (DEF-010)**: Previously, unconditional extraction of CUDA compiler entries caused `grep` exit 1 + `pipefail` to terminate Metal and CPU builds before compilation. Backend gating now avoids CUDA property access for non-CUDA backends.
 
 ### Build Fingerprint
 
@@ -92,11 +116,16 @@ Identical effective toolchains produce deterministic fingerprints. Different eff
 | `manage_source` | Clone/fetch/checkout source |
 | `configure_build` | Build CMake args with revision-aware options and explicit compilers |
 | `compute_build_fingerprint` | Generate build identity including effective toolchain |
-| `verify_toolchain_match` | Verify configured CMake cache matches intended toolchain |
+| `get_cmake_cache_property` | Extract a single property from CMakeCache.txt (Bash 3.2+ awk) |
+| `toolchain_matches_cmake_cache` | Predicate: CMake cache matches intended toolchain |
+| `verify_toolchain_match` | Strict verification with diagnostics after CMake config |
 | `execute_build` | Run CMake configure and build |
+| `validate_existing_artifact` | Validate metadata, SHA256, and binary smoke tests before reuse |
 | `validate_build` | Binary smoke tests + SHA256 |
-| `stage_release` | Atomic publish with metadata |
+| `stage_release` | Atomic publish with metadata, backup, and rollback |
+| `sha256_file` | Portable SHA256 calculation (`sha256sum` / `shasum`) |
 | `acquire_lock` | Portable concurrent build lock |
+| `release_lock` | Release lock only when owned by this invocation |
 
 ## Platform-specific Build Configuration
 
@@ -202,6 +231,11 @@ mkdocs build --strict
 ### macOS Metal Build
 ```bash
 ./llama-builder.sh --latest --backend metal --jobs 8 --output ~/AI/runtime
+```
+
+Dry-run validation without CUDA toolkit:
+```bash
+./llama-builder.sh --ref 3ea58b123c87a5a9f414fd9cd7476092655e6b8f --backend metal --jobs 8 --output "$HOME/AI/runtime-test" --dry-run
 ```
 
 ### Linux CUDA Build
