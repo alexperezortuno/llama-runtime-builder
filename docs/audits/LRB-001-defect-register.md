@@ -1227,7 +1227,9 @@ Preserved from the R1.2 reconciliation: DEF-022 through DEF-025. Added DEF-026 a
 Added: 2026-12-28
 Scope: safe supervision for Git network processes. Historical audit text above remains unchanged.
 
-## DEF-027 — Unsafe Bash Timeout Fallback and Unconfirmed Descendant Cleanup
+## Historical DEF-027 Alias — Unsafe Bash Timeout Fallback and Unconfirmed Descendant Cleanup
+
+Historical heading retained. See the single canonical current DEF-027 entry in the R1.6 reconciliation below.
 
 **Status**: MITIGATED WITH PROCESS-GROUP BOUNDARY; operator review pending
 **Severity**: HIGH
@@ -1265,3 +1267,339 @@ DEF-013 remains unresolved. R1.5 does not change its status or claim to address 
 The original detailed R1.5 specification was not present in the workspace or reachable Git history. The AC-01 through AC-37 matrix in `docs/tasks/LRB-001.FIX.5.C.md` maps the explicit operator requirements to current evidence and marks unavailable gates as blocked.
 
 **R1.5 implementation stopped. Awaiting operator review and official Bats execution.**
+
+---
+
+# Independent Correction Addendum — LRB-001.FIX.5.C.R1.5.FIX
+
+Added: 2026-12-28. Historical entries and acceptance decisions above remain unchanged.
+
+**Identifier audit**: DEF-027 already exists and remains the original process-supervision finding. It is extended here, not duplicated. DEF-028 through DEF-036 had no prior entries.
+
+## Historical DEF-027 Alias — Unsafe Supervision and Process-Group Cleanup
+
+Historical heading retained. See the single canonical current DEF-027 entry in the R1.6 reconciliation below.
+
+**Status**: OPEN — correction awaits operator review
+**Finding**: The prior code inferred process-group identity from the timeout PID, then signaled that group after timeout exited. It also exported shell-function Git mocks into a separate Bash process.
+
+**Correction evidence**: GNU `timeout` now owns SIGTERM and fixed five-second SIGKILL escalation. The wrapper captures the command's actual process-group ID before exec, queries only after timeout exits, and never signals that captured identity. Missing identity or surviving group marks cleanup uncertain and blocks retry. Detached descendants remain outside the guarantee.
+
+## DEF-028 — Network Fixture State Lost Across Process Boundary
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: Supervised commands execute in a new Bash process. Function-local variables such as `fixture`, `STATE_DIR`, `SOURCE_DIR`, and `log` were not exported, so fixture remotes and evidence paths became empty.
+
+**Correction evidence**: Tests use executable Git fixtures on controlled `PATH` and explicitly pass fixture paths and state through fixture-specific environment variables. Production no longer exports or supervises shell functions.
+
+## DEF-029 — Lock-Ordering Tests Used Inaccessible Mock State
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: Lock tests inspected parent-shell `STATE_DIR` and `SOURCE_DIR` from exported `git()` functions. The child process lost those values, attempted `/.git`, or failed to create lock evidence.
+
+**Correction evidence**: Executable fixtures receive explicit state paths and verify clone, fetch, and checkout while the real owned lock exists. Assertions still reject mutation without the lock.
+
+## DEF-030 — Unauthorized Supervision Configuration
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: R1.5 exposed `GIT_KILL_AFTER` and changed the approved fixed retry delay into exponential backoff.
+
+**Correction evidence**: Public `GIT_KILL_AFTER` handling and documentation are removed. GNU timeout always receives an internal five-second grace. `GIT_RETRY_DELAY` remains fixed between attempts.
+
+## DEF-031 — Unsafe Captured PID Assumption
+
+**Status**: OPEN — DEF-013 remains separately OPEN
+**Finding**: A timeout PID is not sufficient proof of process-group identity after supervisor exit or PID reuse. Post-exit SIGTERM/SIGKILL could target an unrelated group.
+
+**Correction evidence**: GNU timeout performs all signaling. The builder records the command group's actual PGID before exec and performs a non-signaling existence query afterward. Query uncertainty fails closed.
+
+## DEF-032 — Interruption Could Release a Mutable-Operation Lock
+
+**Status**: OPEN — correction awaits operator review
+**Finding**: Trap cleanup could release an owned lock while a supervised mutable Git operation remained active. Shell variables alone did not propagate operation uncertainty from subshells.
+
+**Correction evidence**: A lock-local active-operation marker exists before command launch. Signal handlers add an uncertainty marker. `release_lock` refuses removal while either marker exists and retains owner-token checks. Confirmed completion removes the active marker before normal release.
+
+## DEF-033 — Retry Classification Trusted Stderr Too Early
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: Transient-looking stderr could override supervisor failures, ambiguous exits, forced termination, or unconfirmed cleanup. Exit 124 and 137 alone do not prove timeout or cleanup.
+
+**Correction evidence**: Outcomes are classified after supervision and group cleanup. Only confirmed timeout with safe cleanup and confirmed transient Git transport failures can retry. Forced termination, supervisor failure, command execution failure, interruption, permanent failure, and unknown outcomes do not retry.
+
+## DEF-034 — Validated Numeric Values Were Not Stored Normalized
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: Validation stripped leading zeros for range checks but left raw values for later arithmetic, allowing Bash octal interpretation.
+
+**Correction evidence**: Validated values are stored as normalized decimal strings before arithmetic. Raw input must remain decimal digits and fit the accepted range before conversion.
+
+## DEF-035 — Regression Fixtures Depended on Exported Bash Functions
+
+**Status**: OPEN — correction awaits full-suite review
+**Finding**: Mirror, lock, and exact-SHA tests depended on shell functions and parent-local paths. That violated the actual production process boundary and caused false regression failures.
+
+**Correction evidence**: The five affected fixtures now use executable Git commands in isolated temporary `PATH` directories. Fixture state is passed explicitly. Original numeric-tag, annotated-tag, lock ownership, exact-SHA refusal, and no-fallback assertions remain.
+
+## DEF-036 — R1.5 Acceptance Inventory Was Incomplete
+
+**Status**: OPEN — correction awaits required gates and operator review
+**Finding**: The 30 added R1.5 tests did not cover interruption, uncertain identity, unsafe status classification, fixed retry delay, normalized leading-zero configuration, or bounded exact-SHA fetch as required.
+
+**Correction evidence**: Additional real-process and deterministic failure-injection scenarios are recorded in the R1.5.FIX task document. The prior reconstructed matrix remains labeled reconstructed, not original specification.
+
+DEF-013 remains OPEN. This addendum does not claim that passing regressions alone resolves DEF-013.
+
+---
+
+# Canonical Current Register — R1.6 Documentation Reconciliation
+
+Added: 2026-12-28. This section governs current identifiers and statuses. Earlier sections remain historical evidence; their acceptance and validation claims are not current results.
+
+## Identifier and Status Rules
+
+- Each identifier has one canonical current entry below. Historical duplicate DEF-027 headings remain as explicitly labeled aliases.
+- DEF-013 through DEF-021 were missing as individual entries. Their findings come from operator-provided context; unavailable particulars are `NOT_VERIFIED`.
+- Severity is `NOT_VERIFIED` for DEF-013 through DEF-021 and DEF-037 through DEF-039. No severity is inferred from impact wording.
+- Current test evidence: 274 definitions, including 42 R1.5 scenarios. The official restricted-transport Bats result is agent-reported, not operator-executed. Operator independently ran eight focused tests and static checks.
+
+## DEF-013 — Unsafe Network Process Supervision and Uncertain Descendant Termination
+
+**Original finding**: Unsafe network process supervision and uncertain descendant termination.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Git network operation supervision, retry decisions, interruption handling, and runtime-lock release.  
+**Corrective task**: R1.5, R1.5.FIX, R1.5.FIX.1.  
+**Available validation**: Agent-reported restricted-transport suite: 274 passed, 0 failed, 0 skipped. Operator-executed focused suite: 8 passed. Operator accepted R1.5.FIX.1.  
+**Current status**: OPEN.  
+**Remaining limitations**: Early direct-command exit can leave same-group descendants. The builder detects a surviving recorded group and fails closed but does not terminate those descendants. Detached descendants are outside the boundary. Physical macOS ARM64 validation remains pending. Operator acceptance of the supervision safety contract remains pending in R1.6.  
+**Related defects**: DEF-027, DEF-028, DEF-031, DEF-032, DEF-033, DEF-037, DEF-038.
+
+## DEF-014 — Failed Peeled-Tag Lookup Could Be Treated as Lightweight Tag
+
+**Original finding**: Failed peeled-tag lookup could be interpreted as a lightweight tag.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Annotated and lightweight tag resolution.  
+**Corrective task**: FIX.5.C R1.2, FIX-03.  
+**Available validation**: Task record lists tag-resolution regression scenarios; the accepted baseline reports 274 test definitions and agent-reported full-suite success.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Remote advertisement is not local commit-object verification.  
+**Related defects**: DEF-018, DEF-020, DEF-023.
+
+## DEF-015 — Reference Resolution Could Succeed After Namespace Lookup Failure
+
+**Original finding**: Reference resolution could succeed despite a failed namespace lookup.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Unqualified tag and branch resolution.  
+**Corrective task**: FIX.5.C R1.2, FIX-02.  
+**Available validation**: Task record documents distinct not-found, transport-error, and invalid-response outcomes. Current implementation rejects resolution when either namespace query has transport or malformed-response status.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Dry-run may leave a selector unresolved; it does not prove a reference exists.  
+**Related defects**: DEF-006, DEF-007, DEF-018, DEF-023.
+
+## DEF-016 — Curl Required for Selectors Not Using GitHub Release Provider
+
+**Original finding**: Curl was required for selectors that did not use the GitHub release provider.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Dependency validation for `--latest`, `--nightly`, and `--ref`.  
+**Corrective task**: R1.4.FIX.  
+**Available validation**: Ten `fix5c-r14fix-*` scenarios are recorded; accepted baseline reports 274 total definitions and agent-reported full-suite success.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Curl is required when the effective selector is `--latest` and effective provider is `github`.  
+**Related defects**: DEF-026.
+
+## DEF-017 — Unvalidated Network Timeout and Retry Configuration
+
+**Original finding**: Network timeout and retry configuration was not validated.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Numeric bounds and arithmetic for network settings.  
+**Corrective task**: R1.1 and R1.5.FIX.  
+**Available validation**: R1.1 has 15 reconstructed regression definitions; R1.5.FIX documents normalized decimal values. Exact equivalence of reconstructed R1.1 tests to the original tests is not established.  
+**Current status**: RESOLVED in current implementation; original-test equivalence remains `NOT_VERIFIED`.  
+**Remaining limitations**: Git attempt deadlines do not bound every descendant or the entire build.  
+**Related defects**: DEF-005, DEF-034, DEF-036.
+
+## DEF-018 — Insufficient Validation of Remote SHA and Reference Responses
+
+**Original finding**: Remote SHA and reference responses lacked sufficient validation.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: `git ls-remote` parsing and remote reference selection.  
+**Corrective task**: FIX.5.C R1.2, FIX-04.  
+**Available validation**: Task record documents two-field lines, 40-character lowercase hexadecimal SHAs, ref-name validation, and contradictory-duplicate rejection. The accepted baseline reports agent-reported full-suite success.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Valid remote advertisement does not prove an object is locally present or is a commit.  
+**Related defects**: DEF-014, DEF-015, DEF-019, DEF-020.
+
+## DEF-019 — Exact SHA Fetch Restricted to Advertised Objects
+
+**Original finding**: Exact-SHA fetch was incorrectly restricted to advertised objects.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Full commit SHA resolution and fetch fallback.  
+**Corrective task**: FIX.5.C.  
+**Available validation**: Current implementation attempts a bounded exact-SHA fetch after local verification fails, then verifies exact local commit identity. Test evidence is included in the agent-reported accepted 274-test suite; specific historical scenario mapping is `NOT_VERIFIED`.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: A remote may refuse an unadvertised SHA. Dry-run performs no fetch.  
+**Related defects**: DEF-001, DEF-018, DEF-035, DEF-036.
+
+## DEF-020 — Empty `ls-remote` Pattern Prevented Complete Reference Enumeration
+
+**Original finding**: An empty `ls-remote` pattern prevented complete reference enumeration.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Remote reference enumeration for exact-SHA advertisement checks.  
+**Corrective task**: FIX.5.C R1.2, FIX-01.  
+**Available validation**: Current wrapper omits empty pattern arguments, producing an all-reference query. Task records identify isolated repository enumeration and advertisement tests.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Complete enumeration reports advertisements only; it does not verify local objects.  
+**Related defects**: DEF-018, DEF-019.
+
+## DEF-021 — Stale Documentation and Formatting Inconsistencies
+
+**Original finding**: Documentation was stale and formatting was inconsistent.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Current-state descriptions, task status, configuration examples, acceptance evidence, and navigation.  
+**Corrective task**: R1.2.DOC and R1.6.  
+**Available validation**: R1.2.DOC records a strict MkDocs pass; R1.6 strict build result is recorded in its task addendum.  
+**Current status**: RESOLVED for identified conflicts in this reconciliation; future documentation drift remains possible.  
+**Remaining limitations**: Historical sections retain their original wording and are labeled as historical where needed.  
+**Related defects**: DEF-025, DEF-026, DEF-039.
+
+## DEF-027 — Unsafe Timeout Fallback and Post-Exit Process-Group Signaling
+
+**Original finding**: Earlier supervision used unsafe fallback/PID assumptions and could signal a process group after supervisor exit.  
+**Severity**: HIGH in the agent-authored historical R1.5 entry; operator severity mapping is `NOT_VERIFIED`.  
+**Affected behavior**: Git network command supervision and process-group cleanup.  
+**Corrective task**: R1.5.FIX and R1.5.FIX.1.  
+**Available validation**: GNU timeout owns TERM/KILL escalation; current runner queries but does not signal the recorded group after wrapper exit. Agent-reported and operator-executed test evidence is listed under DEF-013 and R1.6.  
+**Current status**: CORRECTED WITH EXPLICIT LIMITATIONS.  
+**Remaining limitations**: Same-group descendants can remain after early direct-command exit; detached descendants are outside the guarantee. Residual policy acceptance remains tracked by DEF-013.  
+**Related defects**: DEF-013, DEF-031, DEF-032, DEF-037, DEF-038.
+
+## DEF-028 Through DEF-036 — R1.5 Correction Identifiers
+
+| ID | Canonical finding | Current status | Related limitation |
+|---|---|---|---|
+| DEF-028 | Network fixture state lost across process boundary | RESOLVED by executable fixtures and explicit fixture state | Test isolation is not a general network sandbox |
+| DEF-029 | Lock-ordering tests used inaccessible mock state | RESOLVED by process-boundary fixtures | None documented |
+| DEF-030 | Unauthorized supervision configuration and retry-delay change | RESOLVED; fixed five-second grace and fixed `GIT_RETRY_DELAY` | No public `GIT_KILL_AFTER` setting |
+| DEF-031 | Unsafe captured-PID/process-group assumption | RESOLVED; GNU timeout owns signaling | DEF-013 boundary remains open |
+| DEF-032 | Interruption could release a mutable-operation lock | RESOLVED by lock-local markers and conservative release | Manual recovery remains operator-controlled |
+| DEF-033 | Retry classification trusted stderr too early | RESOLVED; classification follows supervision and cleanup checks | Unknown/ambiguous results do not retry |
+| DEF-034 | Validated numeric values were not normalized | RESOLVED; decimal values normalized before arithmetic | None documented |
+| DEF-035 | Regression fixtures depended on exported Bash functions | RESOLVED by executable Git fixtures | Git transport restriction is not a network sandbox |
+| DEF-036 | R1.5 acceptance inventory was incomplete | CORRECTED by R1.5.FIX scenarios | Original R1.5 matrix remains reconstructed |
+
+Severity for DEF-028 through DEF-036: preserve historical classifications only where recorded; any absent classification is `NOT_VERIFIED`. Corrective task: R1.5.FIX, with fixture corrections and evidence reconciliation in R1.5.FIX.1. Current evidence: operator accepted R1.5.FIX.1; the 274-test full run is agent-reported, and focused/static validation is operator-executed. Remaining supervision limitations remain under DEF-013. The operator's provisional mapping for these identifiers is unavailable in the supplied records and is `NOT_VERIFIED`.
+
+## DEF-037 — Live Upstream Dependency in Abbreviated-SHA Lock Test
+
+**Original finding**: The abbreviated-SHA lock-ordering test could access live upstream.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Test isolation across the production process boundary.  
+**Corrective task**: R1.5.FIX.1.  
+**Available validation**: Real local repository, local bare origin, executable Git wrapper, and `GIT_ALLOW_PROTOCOL=file`; operator accepted R1.5.FIX.1.  
+**Current status**: RESOLVED.  
+**Remaining limitations**: Git protocol restriction is not a general network sandbox.  
+**Related defects**: DEF-028, DEF-029, DEF-035, DEF-039.
+
+## DEF-038 — Early-Parent-Exit Test Misattributed Descendant Cleanup
+
+**Original finding**: The test attributed descendant termination to the supervisor after the direct parent exited early.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Supervision regression assertion and fixture teardown.  
+**Corrective task**: R1.5.FIX.1.  
+**Available validation**: `fix5c-r15-17` checks status 125, active process group, uncertainty marker, fixture-owned termination, and bounded disappearance. Operator accepted R1.5.FIX.1.  
+**Current status**: RESOLVED as a test-attribution defect.  
+**Remaining limitations**: This correction does not add automatic descendant termination to production. DEF-013 remains open.  
+**Related defects**: DEF-013, DEF-027, DEF-037.
+
+## DEF-039 — Duplicate and Missing Defect Identifiers in Consolidated Register
+
+**Original finding**: Consolidated register had duplicate DEF-027 headings and omitted individual DEF-013 through DEF-021 entries.  
+**Severity**: `NOT_VERIFIED`.  
+**Affected behavior**: Defect traceability and current status reporting.  
+**Corrective task**: R1.6.  
+**Available validation**: This reconciliation adds individual DEF-013 through DEF-021 entries, retains the duplicate DEF-027 text as labeled historical aliases, and establishes one canonical current DEF-027 entry. The strict MkDocs result is recorded in the R1.6 task addendum.  
+**Current status**: RESOLVED by this documentation reconciliation.  
+**Remaining limitations**: Operator-provisional DEF-027 through DEF-036 mapping was not present in the supplied records; that comparison remains `NOT_VERIFIED`.  
+**Related defects**: DEF-021, DEF-025, DEF-027.
+
+## DEF-027–DEF-036 Identifier Cross-Reference
+
+This table preserves agent-authored historical assignments without claiming they match an unavailable operator-provisional map. No identifier is silently renumbered or reassigned.
+
+| Identifier | Canonical current finding | Historical title/alias | Operator-provisional mapping |
+|---|---|---|---|
+| DEF-027 | Unsafe timeout fallback and post-exit process-group signaling | “Unsafe Bash Timeout Fallback and Unconfirmed Descendant Cleanup”; “Unsafe Supervision and Process-Group Cleanup” | `NOT_VERIFIED`; mapping not supplied |
+| DEF-028 | Network fixture state lost across process boundary | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-029 | Lock-ordering tests used inaccessible mock state | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-030 | Unauthorized supervision configuration and retry-delay change | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-031 | Unsafe captured-PID/process-group assumption | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-032 | Interruption could release a mutable-operation lock | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-033 | Retry classification trusted stderr too early | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-034 | Validated numeric values were not normalized | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-035 | Regression fixtures depended on exported Bash functions | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+| DEF-036 | R1.5 acceptance inventory was incomplete | Same title in R1.5.FIX addendum | `NOT_VERIFIED`; mapping not supplied |
+
+## Canonical Current Status Summary
+
+| ID | Current status |
+|---|---|
+| DEF-001 | RESOLVED; exact SHA fetch and verification have remote-refusal and dry-run limits |
+| DEF-002 | RESOLVED WITH DOCUMENTED PROVIDER SEMANTICS |
+| DEF-003 | OPEN |
+| DEF-004 | RESOLVED WITH DOCUMENTED PROVIDER SEMANTICS |
+| DEF-005 | RESOLVED WITH PROCESS-SUPERVISION LIMITATIONS; see DEF-013 |
+| DEF-006 | RESOLVED |
+| DEF-007 | RESOLVED |
+| DEF-008 | RESOLVED |
+| DEF-009 | CLOSED |
+| DEF-010 | CLOSED |
+| DEF-011 | CLOSED |
+| DEF-012 | OPEN |
+| DEF-013 | OPEN |
+| DEF-014 | RESOLVED |
+| DEF-015 | RESOLVED |
+| DEF-016 | RESOLVED |
+| DEF-017 | RESOLVED; reconstructed original-test equivalence remains NOT_VERIFIED |
+| DEF-018 | RESOLVED |
+| DEF-019 | RESOLVED; remote may refuse unadvertised SHA |
+| DEF-020 | RESOLVED |
+| DEF-021 | RESOLVED for conflicts found in R1.6 |
+| DEF-022 | RECONCILED; exact original-test equivalence NOT_VERIFIED |
+| DEF-023 | RESOLVED |
+| DEF-024 | RECONCILED; coverage adequacy NOT_VERIFIED |
+| DEF-025 | RESOLVED |
+| DEF-026 | RESOLVED |
+| DEF-027 | CORRECTED WITH EXPLICIT LIMITATIONS |
+| DEF-028 | RESOLVED |
+| DEF-029 | RESOLVED |
+| DEF-030 | RESOLVED |
+| DEF-031 | RESOLVED; residual limits tracked by DEF-013 |
+| DEF-032 | RESOLVED |
+| DEF-033 | RESOLVED |
+| DEF-034 | RESOLVED |
+| DEF-035 | RESOLVED |
+| DEF-036 | CORRECTED; original R1.5 matrix remains reconstructed |
+| DEF-037 | RESOLVED |
+| DEF-038 | RESOLVED as a test-attribution defect; no production descendant termination added |
+| DEF-039 | RESOLVED by R1.6 |
+
+## Current Open Defects and Limitations
+
+| ID | Current status | Limitation |
+|---|---|---|
+| DEF-003 | OPEN | Historical ELF and CMake evidence now confirm CMake build-RPATH padding is published directly; D.1.B implementation remains unauthorized |
+| DEF-012 | OPEN | Upstream UI assets remain unpinned; D.2 is not started and requires separate operator approval |
+| DEF-013 | OPEN | Supervision contract has explicit descendant and platform limits; operator acceptance and physical macOS ARM64 validation remain pending |
+
+LRB-001 remains IN PROGRESS. FIX.5.V remains pending. R1.6 acceptance does not close these defects or authorize D.1.B or D.2.
+
+## Current Addendum — FIX.5.D.1.A RUNPATH Investigation
+
+Added: 2026-12-28. Documentation-only. R1.6 operator acceptance recorded.
+
+- DEF-003 remains OPEN. The accepted historical binary and matching CMake evidence confirm a CMake-generated build-tree RUNPATH ends in a padding colon.
+- The builder publishes the build-tree executable directly and does not run CMake installation, so CMake does not replace the build RPATH.
+- The former `CMAKE_SKIP_RPATH=ON` proposal is rejected as the default. It removes explicit CUDA toolkit lookup and can make runtime selection depend on loader configuration or `LD_LIBRARY_PATH`.
+- FIX.5.D is split into D.1.A investigation, D.1.B separately approved implementation, and D.2 separately approved UI asset work.
+- D.1.A findings, fixture evidence, alternatives, and the proposed validation contract are recorded in `LRB-001.FIX.5.D.1.A-runpath-investigation.md`.
+- No implementation is authorized. DEF-012 and DEF-013 remain OPEN and were not investigated or resolved by D.1.A.

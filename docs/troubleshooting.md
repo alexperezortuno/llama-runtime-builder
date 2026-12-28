@@ -29,7 +29,7 @@
 
 ### Missing dependencies
 
-**Error**: Lists missing `git`, `cmake`, `ninja`, `jq`, or compiler. `curl` is listed only when required by `--latest` with `--release-provider github`.
+**Error**: Lists missing `git`, `cmake`, `ninja`, `jq`, or compiler. `curl` is listed only when effective selector is `--latest` and effective provider is `github`.
 
 **Solution**: Install missing packages:
 ```bash
@@ -40,7 +40,7 @@ sudo apt install git cmake ninja-build jq gcc g++
 xcode-select --install
 brew install cmake ninja jq
 ```
-`curl` is optional; install it only when selecting the GitHub release provider (`--latest --release-provider github`). Missing `curl` fails without silent provider fallback; use `--release-provider git` to stay on the Git provider.
+`curl` is optional; install it only when `--latest` uses the GitHub provider, selected by CLI or `LLAMA_RELEASE_PROVIDER`. Missing `curl` fails without silent provider fallback; use `--release-provider git` to stay on the Git provider.
 
 ### jq missing for version resolution
 
@@ -75,9 +75,9 @@ sudo apt install jq  # or brew install jq
 
 **Error**: `Could not acquire lock after 300s`
 
-**Cause**: Previous build crashed or still running
+**Cause**: Another invocation holds the lock, or a previous operation left recovery markers.
 
-**Solution**: Check for stale lock in `$LLAMA_RUNTIME_HOME/state/locks/` and remove manually if no build is running. Active locks are never removed automatically by age or dead owner PID.
+**Solution**: Inspect the exact lock's `owner` metadata, active-operation marker, uncertainty marker, and remaining processes. The metadata records PID, host, token, and acquisition time; only the token establishes ownership for release. PID and host do not prove recovery is safe. Remove a lock only after verifying that no process can mutate the protected runtime. Never delete a lock unconditionally.
 
 ### Release reuse rejected due to integrity verification
 
@@ -144,15 +144,19 @@ A GitHub token is not required. If `GITHUB_TOKEN` is set, it is sent only to the
 
 **Solution**: Verify network access to the upstream repository or use a compatible Git mirror. Bounded timeouts and retries apply (`GIT_TIMEOUT`, `GIT_RETRY`). The `git` provider does not require `curl` or authentication for public repositories.
 
-### GNU timeout unavailable or unsafe process termination
+### GNU timeout unavailable or process termination uncertain
 
 **Error**: `Safe Git network execution requires GNU timeout with --kill-after support (timeout or gtimeout).`
 
-**Cause**: Git network operations need GNU Coreutils timeout supervision. The builder fails closed instead of running an unbounded Bash watchdog.
+**Cause**: Git network operations require GNU Coreutils `timeout` or `gtimeout`, GNU behavior, and `--kill-after` support. The builder fails closed when this supervisor is unavailable.
 
-**Solution**: On Linux, verify GNU `timeout` is on `PATH`. On macOS, install GNU Coreutils and verify `gtimeout` is on `PATH`. Set `GIT_TIMEOUT` and `GIT_KILL_AFTER` to tune bounds.
+**Solution**: On Linux, verify GNU `timeout` is on `PATH`. On macOS, install GNU Coreutils and verify `gtimeout` is on `PATH`. Set `GIT_TIMEOUT` to tune each direct Git attempt. GNU timeout owns SIGTERM and fixed five-second SIGKILL escalation. No public `GIT_KILL_AFTER` setting exists.
 
-If the builder reports that process-group termination could not be confirmed, it preserves the runtime lock. Do not remove that lock until you verify no related Git processes remain. Descendants that deliberately leave the supervised process group cannot be detected by this implementation.
+If the builder reports interruption or uncertain process-group termination, it preserves the runtime lock and stops retries. `.network-operation-active` marks a mutable operation; `.network-termination-unconfirmed` records uncertain termination. Inspect `ps -axo pid,ppid,pgid,stat,command` and verify no remaining process can mutate the protected runtime before removing the exact lock manually. A dead owner PID alone is insufficient. Never remove a lock unconditionally.
+
+GNU timeout may return after its direct command exits while a same-group descendant remains. The builder detects a recorded process group that remains, reports status 125, blocks retries, and preserves the owned lock. It does not automatically terminate that descendant. Descendants that leave the supervised process group, including with `setsid`, are outside the containment guarantee. Process-group checks are not universal process-tree containment.
+
+An owned lock is retained while either recovery marker exists. Confirm no process can mutate the protected runtime before manual recovery. Do not remove the lock based only on owner PID state.
 
 ### Source directory not official repository
 
