@@ -10,8 +10,8 @@
 2. Detect platform (OS, architecture, CPU count, compiler, GPU)
 3. Resolve backend selection (auto/explicit)
 4. Validate dependencies (mandatory vs optional)
-5. Resolve version to exact Git commit SHA
-6. Acquire global build lock
+5. Acquire global build lock for non-dry-run execution
+6. Resolve version to exact Git commit SHA
 7. Manage source repository (clone/fetch/checkout detached HEAD)
 8. Configure CMake with backend-specific options verified against upstream revision
 9. Compute build identity fingerprint
@@ -52,8 +52,14 @@ Fingerprint includes:
 
 ## Security Considerations
 
-- Git network commands use GNU timeout process-group supervision with SIGTERM/SIGKILL escalation and fail closed without compatible timeout support
-- An unconfirmed process-group termination preserves the runtime lock
+- Git network commands require GNU Coreutils `timeout` or `gtimeout` with GNU behavior and `--kill-after` support; otherwise they fail closed
+- GNU `timeout` owns SIGTERM and fixed five-second SIGKILL escalation; no public `GIT_KILL_AFTER` setting exists
+- The builder records the command process group before execution and queries it after the wrapper exits; it never signals that group afterward
+- Missing group identity or a still-recorded group stops retries and preserves the owned runtime lock; early direct-command exit can leave descendants active
+- Descendants that leave the supervised process group are outside the containment guarantee; process-group checks are not universal process-tree containment
+- `.network-operation-active` marks an active mutable Git operation; `.network-termination-unconfirmed` records uncertain termination
+- Runtime lock `owner` metadata records PID, host, ownership token, and acquisition time; the token protects release ownership, while PID/host values do not prove that recovery is safe
+- Manual lock recovery requires operator verification that no remaining process can mutate the protected runtime; a dead owner PID alone is insufficient
 - Never installs dependencies automatically
 - Never uses sudo
 - Validates source repository ownership before operations
@@ -69,12 +75,12 @@ Fingerprint includes:
 - Nonzero exit codes for all failures
 - Descriptive error messages with platform-specific hints
 - No silent version fallbacks - invalid refs fail clearly
-- Dry-run tolerates network failures with placeholder info
+- Dry-run may display unresolved placeholders when reference resolution fails; placeholders are not verified commit identities
 
 ## Dependencies
 
-Mandatory: `git`, `cmake`, `ninja`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`).
+Mandatory: `git`, GNU Coreutils `timeout`/`gtimeout` for network operations, `cmake`, `ninja`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`).
 
-Optional: `ccache`, `nvidia-smi`/`nvcc` (for CUDA detection), `curl` (required only for `--latest` with `--release-provider github`; default provider is `git`).
+Optional: `ccache`, `nvidia-smi`/`nvcc` (for CUDA detection), `curl` (required only for the effective GitHub `--latest` selector; default provider is `git`).
 
-Git network operations require GNU Coreutils `timeout` (`gtimeout` on macOS) with `--kill-after` support.
+Each Git network attempt has a configured deadline, but that deadline does not guarantee termination of every descendant or bound the entire build. See [Usage](usage.md#environment-variables) and [Troubleshooting](troubleshooting.md#gnu-timeout-unavailable-or-process-termination-uncertain) for the supervision and recovery contract.
