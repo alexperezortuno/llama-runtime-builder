@@ -21,6 +21,7 @@ readonly BUILD_SCHEMA_VERSION="1"
 # Network and timeout defaults
 GIT_TIMEOUT="${GIT_TIMEOUT:-60}"
 GIT_RETRY="${GIT_RETRY:-3}"
+GIT_KILL_AFTER="${GIT_KILL_AFTER:-5}"
 HTTP_CONNECT_TIMEOUT="${HTTP_CONNECT_TIMEOUT:-10}"
 HTTP_MAX_TIME="${HTTP_MAX_TIME:-30}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
@@ -44,6 +45,7 @@ BUILD_ID=""
 SELECTED_VERSION=""
 SELECTED_BACKEND=""
 SELECTED_REF=""
+SELECTOR_TYPE=""
 SELECTED_JOBS=""
 FORCE_BUILD=false
 DRY_RUN=false
@@ -70,6 +72,8 @@ GIT_REMOTE_ERROR=""
 SOURCE_REPO_PREPARED=false
 RELEASE_PROVIDER=""
 RELEASE_PROVIDER_CLI=""
+GNU_TIMEOUT_BIN=""
+PRESERVE_RUNTIME_LOCK=false
 
 # ============================================================================
 # Utility functions
@@ -120,6 +124,7 @@ validate_network_config() {
 	for spec in \
 		"GIT_TIMEOUT 60 1 3600" \
 		"GIT_RETRY 3 1 10" \
+		"GIT_KILL_AFTER 5 1 60" \
 		"GIT_RETRY_DELAY 1 0 60" \
 		"HTTP_CONNECT_TIMEOUT 10 1 300" \
 		"HTTP_MAX_TIME 30 1 3600"; do
@@ -154,66 +159,109 @@ validate_network_config() {
 # ============================================================================
 # Bounded network execution helpers (DEF-005, FIX-07)
 # ============================================================================
-# Portable bounded execution: prefer GNU timeout (Linux) or gtimeout (macOS
-# coreutils). When neither is available, use a minimal Bash watchdog fallback.
-# Shell function commands (used by tests) use the watchful fallback so mocks
-# remain visible. No process-group termination is performed.
+# Find GNU timeout with process-group signaling and kill-after support.
+find_gnu_timeout() {
+	local candidate path
+	for candidate in timeout gtimeout; do
+		path=$(type -P "${candidate}" 2>/dev/null) || continue
+		[[ -n "${path}" ]] || continue
+		"${path}" --version 2>/dev/null | grep -q 'GNU coreutils' || continue
+		"${path}" --help 2>&1 | grep -q -- '--kill-after' || continue
+		if "${path}" --verbose --signal=TERM --kill-after=1s 1s sh -c ':' >/dev/null 2>&1; then
+			GNU_TIMEOUT_BIN="${path}"
+			return 0
+		fi
+	done
+	error "Safe Git network execution requires GNU timeout with --kill-after support (timeout or gtimeout)."
+	return 1
+}
+
+process_group_state() {
+	local message rc
+	message=$(LC_ALL=C kill -0 -- "-$1" 2>&1) || rc=$?
+	if [[ ${rc:-0} -eq 0 ]]; then
+		return 0
+	fi
+	case "${message}" in
+	*"No such process"*) return 1 ;;
+	*) return 2 ;;
+	esac
+}
+
+# Bound command and descendant lifetime using GNU timeout process groups.
 run_with_timeout() {
 	local timeout_sec="$1"
+	local kill_after="$2"
 	shift
+	shift
+	local command_name="$1"
+	local timeout_bin timeout_pid rc=0 group_state
+	local command_err timeout_err
 
-	if [[ "$(type -t "$1" 2>/dev/null || true)" == "function" ]]; then
-		:
-	elif have_cmd timeout; then
-		timeout "${timeout_sec}" "$@"
-		return $?
-	elif have_cmd gtimeout; then
-		gtimeout "${timeout_sec}" "$@"
-		return $?
+	if ! find_gnu_timeout; then
+		return 125
 	fi
+	timeout_bin="${GNU_TIMEOUT_BIN}"
+	command_err=$(mktemp) || return 125
+	timeout_err=$(mktemp) || {
+		rm -f "${command_err}"
+		return 125
+	}
 
-	local out_file err_file rc=0
-	out_file=$(mktemp)
-	err_file=$(mktemp)
-	"$@" >"${out_file}" 2>"${err_file}" &
-	local pid=$!
-	local elapsed=0
-	while kill -0 "${pid}" 2>/dev/null; do
-		if [[ ${elapsed} -ge ${timeout_sec} ]]; then
-			if have_cmd pkill; then pkill -TERM -P "${pid}" 2>/dev/null || true; fi
-			kill -TERM "${pid}" 2>/dev/null || true
-			local grace=0
-			while kill -0 "${pid}" 2>/dev/null && [[ ${grace} -lt 2 ]]; do
-				sleep 1
-				grace=$((grace + 1))
-			done
-			if kill -0 "${pid}" 2>/dev/null; then
-				if have_cmd pkill; then pkill -KILL -P "${pid}" 2>/dev/null || true; fi
-				kill -KILL "${pid}" 2>/dev/null || true
-			fi
-			wait "${pid}" 2>/dev/null || true
-			rc=124
-			break
+	if [[ "$(type -t "${command_name}" 2>/dev/null || true)" == "function" ]]; then
+		export -f "${command_name?}" || {
+			rm -f "${command_err}" "${timeout_err}"
+			error "Cannot supervise shell function '${command_name}'."
+			return 125
+		}
+		GIT_COMMAND_STDERR_FILE="${command_err}" LC_ALL=C "${timeout_bin}" \
+			--verbose --signal=TERM --kill-after="${kill_after}s" "${timeout_sec}s" \
+			bash -c "[[ \"\$(type -t \"\$1\")\" == \"function\" ]] || exit 125; \"\$@\" 2>\"\${GIT_COMMAND_STDERR_FILE}\"" \
+			bash "$@" 2>"${timeout_err}" &
+	else
+		GIT_COMMAND_STDERR_FILE="${command_err}" LC_ALL=C "${timeout_bin}" \
+			--verbose --signal=TERM --kill-after="${kill_after}s" "${timeout_sec}s" \
+			bash -c "exec \"\$@\" 2>\"\${GIT_COMMAND_STDERR_FILE}\"" bash "$@" 2>"${timeout_err}" &
+	fi
+	timeout_pid=$!
+	wait "${timeout_pid}" || rc=$?
+
+	cat "${command_err}" >&2
+	cat "${timeout_err}" >&2
+	if grep -q 'sending signal TERM to command\|sending signal KILL to command' "${timeout_err}" &&
+		[[ -n "${GIT_TIMEOUT_MARKER:-}" ]]; then
+		: >"${GIT_TIMEOUT_MARKER}"
+	fi
+	rm -f "${command_err}" "${timeout_err}"
+
+	if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
+	if [[ ${group_state} -ne 1 ]]; then
+		kill -TERM -- "-${timeout_pid}" 2>/dev/null || true
+		sleep "${kill_after}"
+		if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
+		if [[ ${group_state} -ne 1 ]]; then
+			kill -KILL -- "-${timeout_pid}" 2>/dev/null || true
+			sleep 1
+			if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
 		fi
-		sleep 1
-		elapsed=$((elapsed + 1))
-	done
-	if [[ ${rc} -ne 124 ]]; then
-		wait "${pid}" 2>/dev/null || rc=$?
 	fi
-	cat "${out_file}"
-	cat "${err_file}" >&2
-	rm -f "${out_file}" "${err_file}"
+	if [[ ${group_state} -ne 1 ]]; then
+		if [[ -n "${GIT_UNCONFIRMED_MARKER:-}" ]]; then
+			: >"${GIT_UNCONFIRMED_MARKER}"
+		fi
+		error "Could not confirm termination of Git process group ${timeout_pid}; preserving runtime lock."
+		return 125
+	fi
 	return ${rc}
 }
 
 is_transient_network_error() {
-	local rc="$1"
-	local err_text="${2:-}"
-	if [[ ${rc} -eq 124 || ${rc} -eq 137 ]]; then
+	local err_text="$1"
+	local timed_out="${2:-false}"
+	if [[ "${timed_out}" == "true" ]]; then
 		return 0
 	fi
-	if printf '%s\n' "${err_text}" | grep -qiE 'timed out|timeout|could not resolve host|temporary failure in name resolution|connection refused|connection reset|network is unreachable|no route to host|early eof|remote end hung up|rpc failed|broken pipe|http 50[234]|502 bad gateway|503 service|504 gateway'; then
+	if printf '%s\n' "${err_text}" | grep -qiE 'could not resolve host|temporary failure in name resolution|connection refused|connection reset|connection timed out|network is unreachable|no route to host|early eof|remote end hung up unexpectedly|failed to connect|operation timed out|http 50[234]|502 bad gateway|503 service|504 gateway'; then
 		return 0
 	fi
 	return 1
@@ -229,31 +277,53 @@ run_git_network() {
 		max_attempts=1
 	fi
 	local timeout_sec="${GIT_TIMEOUT:-60}"
+	local kill_after="${GIT_KILL_AFTER:-5}"
 	local retry_delay="${GIT_RETRY_DELAY:-1}"
 	local attempt=1 delay="${retry_delay}"
 
 	while [[ ${attempt} -le ${max_attempts} ]]; do
-		local out_file err_file rc=0 err_text
+		local out_file err_file timeout_marker unconfirmed_marker rc=0 err_text timed_out=false
 		out_file=$(mktemp)
 		err_file=$(mktemp)
+		timeout_marker=$(mktemp)
+		if [[ "${LOCK_ACQUIRED:-false}" == "true" && -n "${LOCK_FILE:-}" ]]; then
+			unconfirmed_marker="${LOCK_FILE}/.network-termination-unconfirmed"
+		else
+			unconfirmed_marker=$(mktemp)
+			rm -f "${unconfirmed_marker}"
+		fi
+		rm -f "${timeout_marker}"
 		(
 			export GIT_TERMINAL_PROMPT=0
 			export GIT_ASKPASS=true
 			export SSH_ASKPASS=true
-			run_with_timeout "${timeout_sec}" git "$@"
+			GIT_TIMEOUT_MARKER="${timeout_marker}" \
+				GIT_UNCONFIRMED_MARKER="${unconfirmed_marker}" \
+				run_with_timeout "${timeout_sec}" "${kill_after}" git "$@"
 		) >"${out_file}" 2>"${err_file}" || rc=$?
+		[[ -e "${timeout_marker}" ]] && timed_out=true
+		if [[ -e "${unconfirmed_marker}" ]]; then
+			PRESERVE_RUNTIME_LOCK=true
+			cat "${out_file}"
+			cat "${err_file}" >&2
+			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
+			if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then rm -f "${unconfirmed_marker}"; fi
+			return 125
+		fi
 
 		if [[ ${rc} -eq 0 ]]; then
 			cat "${out_file}"
 			if [[ -s "${err_file}" ]]; then cat "${err_file}" >&2; fi
-			rm -f "${out_file}" "${err_file}"
+			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
+			if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then rm -f "${unconfirmed_marker}"; fi
 			return 0
 		fi
 
 		err_text=$(cat "${err_file}" 2>/dev/null || true)
-		if is_transient_network_error "${rc}" "${err_text}" && [[ ${attempt} -lt ${max_attempts} ]]; then
+		if is_transient_network_error "${err_text}" "${timed_out}" && [[ ${attempt} -lt ${max_attempts} ]]; then
 			warn "Transient network failure during ${desc} (attempt ${attempt}/${max_attempts}): ${err_text:-exit ${rc}}. Retrying in ${delay}s."
-			rm -f "${out_file}" "${err_file}"
+			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
+			if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then rm -f "${unconfirmed_marker}"; fi
 			if [[ ${delay} -gt 0 ]]; then sleep "${delay}"; fi
 			delay=$((delay * 2))
 			attempt=$((attempt + 1))
@@ -261,7 +331,8 @@ run_git_network() {
 		fi
 		cat "${out_file}"
 		if [[ -n "${err_text}" ]]; then printf '%s\n' "${err_text}" >&2; fi
-		rm -f "${out_file}" "${err_file}"
+		rm -f "${out_file}" "${err_file}" "${timeout_marker}"
+		if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then rm -f "${unconfirmed_marker}"; fi
 		return ${rc}
 	done
 	return 1
@@ -598,6 +669,20 @@ detect_platform() {
 # ============================================================================
 # Dependency validation
 # ============================================================================
+# Verify curl only when the effective provider and selector require the
+# GitHub Releases API. Returns 1 with actionable diagnostics when missing.
+require_curl_for_github_latest() {
+	local provider="${RELEASE_PROVIDER:-${LLAMA_RELEASE_PROVIDER:-${DEFAULT_RELEASE_PROVIDER}}}"
+	if [[ "${provider}" != "github" || "${SELECTOR_TYPE:-}" != "latest" ]]; then
+		return 0
+	fi
+	if have_cmd curl; then
+		return 0
+	fi
+	error "Release provider 'github' requires curl for --latest. Use --release-provider git (or LLAMA_RELEASE_PROVIDER=git) to resolve latest from Git tags without curl."
+	return 1
+}
+
 validate_dependencies() {
 	local missing_mandatory=()
 	local missing_optional=()
@@ -608,7 +693,7 @@ validate_dependencies() {
 		fi
 	done
 
-	if [[ "${RELEASE_PROVIDER:-${LLAMA_RELEASE_PROVIDER:-${DEFAULT_RELEASE_PROVIDER}}}" == "github" ]] && ! have_cmd curl; then
+	if ! require_curl_for_github_latest; then
 		missing_mandatory+=("curl")
 	fi
 
@@ -652,7 +737,7 @@ validate_dependencies() {
 	fi
 
 	if [[ ${#missing_optional[@]} -gt 0 ]]; then
-		warn "Optional accelerators not found (build will work but may be slower):"
+		warn "Optional dependencies not found (operation will continue without them):"
 		for dep in "${missing_optional[@]}"; do
 			warn "  - ${dep}"
 		done
@@ -897,15 +982,27 @@ resolve_latest_release_github() {
 		return 1
 	fi
 
-	if ! jq -e . "${body_file}" >/dev/null 2>&1; then
+	if ! jq -e 'type == "object"' "${body_file}" >/dev/null 2>&1; then
 		rm -f "${body_file}"
-		error "Malformed JSON response from GitHub API. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		error "Malformed JSON response from GitHub API: expected a release object. Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
 		return 1
 	fi
 
-	tag=$(jq -r '.tag_name // empty' "${body_file}" 2>/dev/null || true)
-	draft=$(jq -r '.draft // false' "${body_file}" 2>/dev/null || true)
-	prerelease=$(jq -r '.prerelease // false' "${body_file}" 2>/dev/null || true)
+	if ! jq -e 'has("tag_name") and has("draft") and has("prerelease")' "${body_file}" >/dev/null 2>&1; then
+		rm -f "${body_file}"
+		error "GitHub API release object is missing required fields (tag_name, draft, prerelease). Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	if ! jq -e '((.tag_name | type) == "string") and ((.draft | type) == "boolean") and ((.prerelease | type) == "boolean")' "${body_file}" >/dev/null 2>&1; then
+		rm -f "${body_file}"
+		error "GitHub API release object has invalid field types (tag_name string, draft boolean, prerelease boolean). Use the Git provider instead: --release-provider git (or LLAMA_RELEASE_PROVIDER=git)."
+		return 1
+	fi
+
+	tag=$(jq -r '.tag_name' "${body_file}" 2>/dev/null || true)
+	draft=$(jq -r '.draft' "${body_file}" 2>/dev/null || true)
+	prerelease=$(jq -r '.prerelease' "${body_file}" 2>/dev/null || true)
 	rm -f "${body_file}"
 
 	if [[ "${draft}" == "true" || "${prerelease}" == "true" ]]; then
@@ -969,6 +1066,21 @@ resolve_nightly() {
 	return 0
 }
 
+# Validate a tag or branch name supplied after a qualified ref prefix.
+validate_ref_name() {
+	local name="$1"
+	[[ -n "${name}" ]] || return 1
+	case "${name}" in
+	"@" | *[[:space:]]* | *..* | *'~'* | *'^'* | *':'* | *'?'* | *'*'* | *'['* | *\\* | *'@{'*)
+		return 1
+		;;
+	esac
+	if [[ "${name}" == /* || "${name}" == */ || "${name}" == *//* || "${name}" == .* || "${name}" == */.* || "${name}" == *.lock || "${name}" == *. ]]; then
+		return 1
+	fi
+	return 0
+}
+
 resolve_ref() {
 	local ref="$1"
 	local stripped="${ref}"
@@ -977,33 +1089,60 @@ resolve_ref() {
 	refs/tags/*)
 		qualified_tag=true
 		stripped="${ref#refs/tags/}"
+		if ! validate_ref_name "${stripped}"; then
+			error "Malformed qualified reference '${ref}'."
+			return 1
+		fi
 		;;
 	refs/heads/*)
 		qualified_branch=true
 		stripped="${ref#refs/heads/}"
+		if ! validate_ref_name "${stripped}"; then
+			error "Malformed qualified reference '${ref}'."
+			return 1
+		fi
 		;;
 	esac
 
 	info "Resolving explicit reference: ${ref}"
 	GIT_REMOTE_ERROR=""
 
-	# Capture network failures across subshells (GIT_ERROR_FILE).
-	local err_file tag_commit branch_commit
-	err_file=$(mktemp)
-	if [[ "${qualified_branch}" == "true" ]]; then
-		tag_commit=""
-		branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}" || true)
-	else
-		tag_commit=$(GIT_ERROR_FILE="${err_file}" resolve_tag_ref "${stripped}" || true)
-		branch_commit=""
-		if [[ "${qualified_tag}" != "true" ]]; then
-			branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}" || true)
+	# Exact 40-character commit SHA: verify exact object identity directly.
+	if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+		local exact_commit
+		if exact_commit=$(resolve_commit_sha "${ref}"); then
+			RESOLVED_COMMIT="${exact_commit}"
+			RESOLVED_TAG=""
+			SELECTED_VERSION="ref (${ref})"
+			return 0
 		fi
+		return 1
 	fi
+
+	# Capture network failures across subshells (GIT_ERROR_FILE).
+	local err_file tag_commit="" branch_commit=""
+	local tag_rc=0 branch_rc=0
+	err_file=$(mktemp)
+
+	if [[ "${qualified_branch}" == "true" ]]; then
+		branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}") || branch_rc=$?
+	elif [[ "${qualified_tag}" == "true" ]]; then
+		tag_commit=$(GIT_ERROR_FILE="${err_file}" resolve_tag_ref "${stripped}") || tag_rc=$?
+	else
+		tag_commit=$(GIT_ERROR_FILE="${err_file}" resolve_tag_ref "${stripped}") || tag_rc=$?
+		branch_commit=$(GIT_ERROR_FILE="${err_file}" resolve_branch_ref "${stripped}") || branch_rc=$?
+	fi
+
 	if [[ -s "${err_file}" ]]; then
 		GIT_REMOTE_ERROR=$(cat "${err_file}")
 	fi
 	rm -f "${err_file}"
+
+	# TRANSPORT_ERROR (2) or INVALID_RESPONSE (3) in either namespace query fails the resolution.
+	if [[ ${tag_rc} -ge 2 || ${branch_rc} -ge 2 ]]; then
+		error "Remote repository unavailable or network failure while resolving '${ref}': ${GIT_REMOTE_ERROR:-unknown network error}"
+		return 1
+	fi
 
 	if [[ -n "${tag_commit}" && -n "${branch_commit}" ]]; then
 		error "Ambiguous reference '${ref}': exists as both a branch and a tag. Use an explicit ref (refs/heads/${ref} or refs/tags/${ref}) or a commit SHA."
@@ -1036,11 +1175,6 @@ resolve_ref() {
 		fi
 	fi
 
-	if [[ -n "${GIT_REMOTE_ERROR}" ]]; then
-		error "Remote repository unavailable or network failure while resolving '${ref}': ${GIT_REMOTE_ERROR}"
-		return 1
-	fi
-
 	error "Failed to resolve reference: ${ref}. Check that the tag, branch, or commit exists."
 	return 1
 }
@@ -1051,11 +1185,11 @@ resolve_tag_ref() {
 	local status=0
 	remote_ls_remote "refs/tags/${tag}" "refs/tags/${tag}^{}" || status=$?
 	case "${status}" in
-		0) ;;
-		1) return 1 ;;
-		2) return 2 ;;
-		3) return 3 ;;
-		*) return 3 ;;
+	0) ;;
+	1) return 1 ;;
+	2) return 2 ;;
+	3) return 3 ;;
+	*) return 3 ;;
 	esac
 
 	local base_ref="refs/tags/${tag}"
@@ -1095,11 +1229,11 @@ resolve_branch_ref() {
 	local status=0
 	remote_ls_remote "refs/heads/${branch}" || status=$?
 	case "${status}" in
-		0) ;;
-		1) return 1 ;;
-		2) return 2 ;;
-		3) return 3 ;;
-		*) return 3 ;;
+	0) ;;
+	1) return 1 ;;
+	2) return 2 ;;
+	3) return 3 ;;
+	*) return 3 ;;
 	esac
 
 	local ref="refs/heads/${branch}"
@@ -1120,7 +1254,7 @@ resolve_commit_sha() {
 
 	# Full SHA (40 hex chars) - verify it's a commit object
 	if [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		resolved=$(verify_commit_object "${sha}" || true)
+		resolved=$(verify_commit_object "${sha}") || return 1
 		if [[ -n "${resolved}" ]]; then
 			info "Verified full commit SHA ${sha}"
 			echo "${resolved}"
@@ -1167,6 +1301,7 @@ resolve_commit_sha() {
 		return 1
 	fi
 
+	error "Malformed commit SHA '${sha}': expected 7-40 lowercase hexadecimal characters."
 	return 1
 }
 
@@ -1174,6 +1309,11 @@ resolve_commit_sha() {
 verify_commit_object() {
 	local sha="$1"
 	local local_rc=0
+
+	if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		error "Malformed commit SHA '${sha}': expected exactly 40 lowercase hexadecimal characters."
+		return 1
+	fi
 
 	# First try local repository if available
 	if [[ -d "${SOURCE_DIR}/.git" ]]; then
@@ -1188,69 +1328,58 @@ verify_commit_object() {
 		fi
 	fi
 
-	if [[ "${DRY_RUN}" == "false" ]]; then
-		if ! prepare_source_repo; then
-			return 1
-		fi
-		local_rc=0
-		verify_local_commit_exact "${sha}" || local_rc=$?
-		if [[ ${local_rc} -eq 0 ]]; then
-			echo "${sha}"
-			return 0
-		fi
-		if [[ ${local_rc} -eq 2 ]]; then
-			error "Requested object ${sha} exists locally but is not a commit."
-			return 1
-		fi
-
+	if [[ "${DRY_RUN}" == "true" ]]; then
+		# Dry-run: report remote advertisement separately from local verification.
 		local advertised_rc=0
 		remote_sha_advertised "${sha}" || advertised_rc=$?
 		case "${advertised_rc}" in
-		0) ;;
+		0)
+			info "Commit ${sha} is advertised by remote refs but not locally verified (advertisement is not object verification; dry-run performs no fetch)."
+			;;
 		1)
-			error "Commit ${sha} is not advertised by any remote ref. Use a tag or branch name."
-			return 1
+			info "Commit ${sha} is not locally verified and not advertised by remote refs (dry-run performs no fetch)."
 			;;
 		2)
 			error "Object ${sha} is an annotated tag object, not a commit SHA. Resolve the tag or use the peeled commit SHA."
-			return 1
 			;;
 		*)
-			error "Failed to query remote repository for commit ${sha}: ${GIT_REMOTE_ERROR}"
-			return 1
+			error "Commit ${sha} is not locally verified and remote advertisement could not be checked: ${GIT_REMOTE_ERROR:-remote query failed}."
 			;;
 		esac
-
-		# Fetch the advertised ref that points at this commit.
-		local ref
-		ref=$(printf '%s\n' "${REMOTE_LS_OUT}" | awk -v target="${sha}" '
-			$1 == target {
-				r = $2
-				sub(/\^\{\}$/, "", r)
-				print r
-				exit
-			}
-		')
-		if [[ -n "${ref}" ]]; then
-			info "Fetching ref ${ref} to obtain commit ${sha}..."
-			if run_network_git_logged "fetch advertised ref" -C "${SOURCE_DIR}" fetch --no-tags origin "${ref}"; then
-				local_rc=0
-				verify_local_commit_exact "${sha}" || local_rc=$?
-				if [[ ${local_rc} -eq 0 ]]; then
-					echo "${sha}"
-					return 0
-				fi
-			fi
-		fi
-
-		if is_shallow_repo; then
-			error "Requested commit ${sha} is not available in the shallow source repository. Insufficient shallow history. Run: git -C ${SOURCE_DIR} fetch --unshallow origin"
-		else
-			error "Requested commit ${sha} is not available locally and could not be fetched. It may not be a commit object or the remote refused the request."
-		fi
 		return 1
 	fi
 
+	if ! prepare_source_repo; then
+		return 1
+	fi
+	local_rc=0
+	verify_local_commit_exact "${sha}" || local_rc=$?
+	if [[ ${local_rc} -eq 0 ]]; then
+		echo "${sha}"
+		return 0
+	fi
+	if [[ ${local_rc} -eq 2 ]]; then
+		error "Requested object ${sha} exists locally but is not a commit."
+		return 1
+	fi
+
+	# Attempt bounded exact-SHA fetch; refusal must not substitute another commit.
+	if ! fetch_commit_object "${sha}"; then
+		error "Failed to fetch exact commit ${sha}: the remote server refused the exact-SHA fetch or the commit is unavailable. No substitute commit was selected. Provide an accessible commit SHA, tag, or branch."
+		return 1
+	fi
+
+	local_rc=0
+	verify_local_commit_exact "${sha}" || local_rc=$?
+	if [[ ${local_rc} -eq 0 ]]; then
+		echo "${sha}"
+		return 0
+	fi
+	if [[ ${local_rc} -eq 2 ]]; then
+		error "Fetched object ${sha} is not a commit."
+		return 1
+	fi
+	error "Fetched object identity mismatch: requested exact commit ${sha} was not verified locally after fetch."
 	return 1
 }
 
@@ -2248,7 +2377,12 @@ release_lock() {
 
 cleanup() {
 	local exit_code=$?
-	release_lock
+	if [[ "${PRESERVE_RUNTIME_LOCK:-false}" == "true" ]] ||
+		[[ -n "${LOCK_FILE:-}" && -e "${LOCK_FILE}/.network-termination-unconfirmed" ]]; then
+		warn "Network process termination was not confirmed; preserving runtime lock at ${LOCK_FILE}."
+	else
+		release_lock
+	fi
 	if [[ -n "${RELEASE_BACKUP_DIR:-}" && -d "${RELEASE_BACKUP_DIR}" && -n "${RELEASES_DIR:-}" && -n "${BUILD_ID:-}" ]]; then
 		# If publication failed and backup exists, attempt restore
 		local target_dir="${RELEASES_DIR}/${BUILD_ID}"
@@ -2327,12 +2461,14 @@ parse_args() {
 		--latest)
 			[[ ${version_selector_count} -gt 0 ]] && die "Conflicting version selectors. Use only one of --latest, --nightly, --ref."
 			SELECTED_REF="latest"
+			SELECTOR_TYPE="latest"
 			version_selector_count=$((version_selector_count + 1))
 			shift
 			;;
 		--nightly)
 			[[ ${version_selector_count} -gt 0 ]] && die "Conflicting version selectors. Use only one of --latest, --nightly, --ref."
 			SELECTED_REF="nightly"
+			SELECTOR_TYPE="nightly"
 			version_selector_count=$((version_selector_count + 1))
 			shift
 			;;
@@ -2340,6 +2476,7 @@ parse_args() {
 			[[ ${version_selector_count} -gt 0 ]] && die "Conflicting version selectors. Use only one of --latest, --nightly, --ref."
 			[[ $# -lt 2 ]] && die "--ref requires a tag or commit argument"
 			SELECTED_REF="$2"
+			SELECTOR_TYPE="ref"
 			version_selector_count=$((version_selector_count + 1))
 			shift 2
 			;;
@@ -2433,6 +2570,10 @@ ENVIRONMENT VARIABLES:
     LLAMA_RUNTIME_HOME          Override default runtime directory
     LLAMA_CUDA_ARCH             Override detected CUDA architecture (e.g., 86)
     LLAMA_RELEASE_PROVIDER      Release provider for --latest: git (default) or github
+    GIT_TIMEOUT                 Git network command timeout in seconds (default: 60)
+    GIT_KILL_AFTER              Seconds before SIGKILL escalation (default: 5)
+    GIT_RETRY                   Maximum transient network attempts (default: 3)
+    GIT_RETRY_DELAY             Initial retry delay in seconds (default: 1)
 
 EXAMPLES:
     ${SCRIPT_NAME} --latest --backend auto
@@ -2444,7 +2585,9 @@ EXAMPLES:
 NOTES:
     - CLI arguments take precedence over environment variables
     - Does not modify existing LARM binaries
-    - Requires: git, cmake, ninja, curl, jq, sha256sum (or shasum)
+    - Requires: git, cmake, ninja, jq, sha256sum (or shasum)
+    - Git network operations require GNU timeout or gtimeout with --kill-after
+    - Requires curl only for --latest with --release-provider github
     - CUDA builds require NVIDIA GPU and CUDA Toolkit (nvcc)
     - Metal builds require Xcode Command Line Tools on macOS
 
@@ -2540,13 +2683,12 @@ main() {
 
 	# Handle --check early, before requiring version selector
 	if [[ "${CHECK_ONLY}" == "true" ]]; then
-		if [[ "${DRY_RUN}" == "false" ]]; then
-			mkdir -p "${SOURCE_DIR}" "${BUILDS_DIR}" "${RELEASES_DIR}" "${LOGS_DIR}" "${STATE_DIR}"
-			LOG_FILE="${LOGS_DIR}/llama-builder-$(date -u +%Y%m%d-%H%M%S).log"
-			touch "${LOG_FILE}"
-		fi
-		info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
 		if validate_dependencies; then
+			if [[ "${DRY_RUN}" == "false" ]]; then
+				mkdir -p "${SOURCE_DIR}" "${BUILDS_DIR}" "${RELEASES_DIR}" "${LOGS_DIR}" "${STATE_DIR}"
+				LOG_FILE="${LOGS_DIR}/llama-builder-$(date -u +%Y%m%d-%H%M%S).log"
+				touch "${LOG_FILE}"
+			fi
 			exit 0
 		else
 			exit 1
@@ -2557,18 +2699,13 @@ main() {
 		die "No version selector provided. Use --latest, --nightly, or --ref <tag|commit>"
 	fi
 
-	# Resolve version selector type
-	local sel_type="ref"
-	if [[ "${SELECTED_REF}" == "latest" ]]; then
-		sel_type="latest"
-	elif [[ "${SELECTED_REF}" == "nightly" ]]; then
-		sel_type="nightly"
-	fi
-
 	# Dry run — exit before any persistent work
 	if [[ "${DRY_RUN}" == "true" ]]; then
 		info "=== ${SCRIPT_NAME} v${SCRIPT_VERSION} started ==="
-		resolve_version "${sel_type}" "${SELECTED_REF}"
+		if ! require_curl_for_github_latest; then
+			exit 1
+		fi
+		resolve_version "${SELECTOR_TYPE}" "${SELECTED_REF}"
 		info "Selected backend: ${SELECTED_BACKEND}"
 		configure_build
 		compute_build_fingerprint
@@ -2593,7 +2730,7 @@ main() {
 	acquire_lock
 
 	# 6. Resolve the requested version.
-	resolve_version "${sel_type}" "${SELECTED_REF}"
+	resolve_version "${SELECTOR_TYPE}" "${SELECTED_REF}"
 	info "Selected backend: ${SELECTED_BACKEND}"
 
 	# 7. Prepare or update the managed source repository.
