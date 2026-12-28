@@ -298,22 +298,23 @@ EOF
         source "$LRB_SCRIPT"
         git() {
             if [ "$1" = "ls-remote" ]; then
-                local pattern="${4:-$3}"
-                case "$pattern" in
-                    *"refs/tags/b100")
-                        echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
-                        return 0
-                        ;;
-                    refs/tags/b100^{})
-                        echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"
-                        return 0
-                        ;;
-                    refs/tags/b*)
-                        echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
-                        echo "cccccccccccccccccccccccccccccccccccccccc refs/tags/b99"
-                        return 0
-                        ;;
-                esac
+                shift 2
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        *"refs/tags/b100"|"refs/tags/b100")
+                            echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
+                            ;;
+                        refs/tags/b100^{})
+                            echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"
+                            ;;
+                        refs/tags/b*)
+                            echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"
+                            echo "cccccccccccccccccccccccccccccccccccccccc refs/tags/b99"
+                            ;;
+                    esac
+                    shift
+                done
+                return 0
             fi
             return 0
         }
@@ -591,11 +592,16 @@ EOF
         source "$LRB_SCRIPT"
         git() {
             if [ "$1" = "ls-remote" ]; then
-                case "${3:-}" in
-                    refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"; return 0 ;;
-                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
-                    refs/tags/b*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
-                esac
+                shift 2
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}" ;;
+                        refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100" ;;
+                        refs/tags/b*) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100" ;;
+                    esac
+                    shift
+                done
+                return 0
             fi
             return 0
         }
@@ -643,10 +649,15 @@ EOF
         }
         git() {
             if [ "$1" = "ls-remote" ]; then
-                case "${3:-}" in
-                    refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100"; return 0 ;;
-                    refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}"; return 0 ;;
-                esac
+                shift 2
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        refs/tags/b100) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b100" ;;
+                        refs/tags/b100^{}) echo "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/b100^{}" ;;
+                    esac
+                    shift
+                done
+                return 0
             fi
             return 0
         }
@@ -3851,4 +3862,2143 @@ EOF
         [ "$rc" -eq 3 ]
     '
     [ "$status" -eq 0 ]
+}
+
+# ============================================================================
+# R1.1 Regression Tests (fix5c-r11-01 through fix5c-r11-15)
+# ============================================================================
+
+@test "fix5c-r11-01: validate_network_config accepts defaults when unset" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        unset GIT_TIMEOUT GIT_RETRY GIT_RETRY_DELAY HTTP_CONNECT_TIMEOUT HTTP_MAX_TIME
+        validate_network_config
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r11-02: validate_network_config accepts minimum boundary values" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=1 GIT_RETRY=1 GIT_RETRY_DELAY=0 HTTP_CONNECT_TIMEOUT=1 HTTP_MAX_TIME=1
+        validate_network_config
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r11-03: validate_network_config accepts maximum boundary values" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=3600 GIT_RETRY=10 GIT_RETRY_DELAY=60 HTTP_CONNECT_TIMEOUT=300 HTTP_MAX_TIME=3600
+        validate_network_config
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r11-04: validate_network_config rejects non-integer values" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=abc
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "must be a decimal integer" ]]
+}
+
+@test "fix5c-r11-05: validate_network_config rejects values below minimum" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_RETRY=0
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-06: validate_network_config rejects values above maximum" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        HTTP_CONNECT_TIMEOUT=301
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-07: validate_network_config rejects arithmetic expression injection" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT="1+1"
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "must be a decimal integer" ]]
+}
+
+@test "fix5c-r11-08: validate_network_config rejects oversized numeric input" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=99999999999999999999
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-09: validate_network_config normalizes leading zeros" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=0060 GIT_RETRY=0003 GIT_RETRY_DELAY=0001 HTTP_CONNECT_TIMEOUT=0010 HTTP_MAX_TIME=0030
+        validate_network_config
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r11-10: validate_network_config enforces GIT_TIMEOUT range" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_TIMEOUT=3601
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-11: validate_network_config enforces GIT_RETRY range" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_RETRY=11
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-12: validate_network_config enforces GIT_RETRY_DELAY range" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        GIT_RETRY_DELAY=61
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-13: validate_network_config enforces HTTP_CONNECT_TIMEOUT range" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        HTTP_CONNECT_TIMEOUT=0
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-14: validate_network_config enforces HTTP_MAX_TIME range" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        HTTP_MAX_TIME=3601
+        validate_network_config
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "out of range" ]]
+}
+
+@test "fix5c-r11-15: validate_network_config invoked before network operations and runtime mutations" {
+    local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    mkdir -p "${mock_bin}"
+    cat > "${mock_bin}/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = "ls-remote" ]; then
+    touch "$LRB_GIT_MARKER"
+fi
+exit 0
+EOF
+    chmod +x "${mock_bin}/git"
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+
+    run env PATH="${mock_bin}:${PATH}" GIT_TIMEOUT=0 LRB_GIT_MARKER="${TEST_RUNTIME_HOME}/git_marker" bash "${LRB_SCRIPT}" --check --output "${runtime}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid GIT_TIMEOUT" ]]
+    [ ! -d "${runtime}" ]
+    [ ! -e "${TEST_RUNTIME_HOME}/git_marker" ]
+
+    run env PATH="${mock_bin}:${PATH}" GIT_TIMEOUT=0 LRB_GIT_MARKER="${TEST_RUNTIME_HOME}/git_marker" bash "${LRB_SCRIPT}" --latest --dry-run --backend cpu --output "${runtime}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Invalid GIT_TIMEOUT" ]]
+    [ ! -e "${TEST_RUNTIME_HOME}/git_marker" ]
+}
+
+# ============================================================================
+# R1.2 Additional Acceptance Regression Tests (fix5c-r12-23 through fix5c-r12-29)
+# ============================================================================
+
+@test "fix5c-r12-23: real isolated git repository enumeration and tag resolution" {
+    local work="${TEST_RUNTIME_HOME}/work"
+    local mirror="${TEST_RUNTIME_HOME}/mirror.git"
+    export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z"
+    export GIT_COMMITTER_DATE="2026-01-01T00:00:00Z"
+    git init -q "${work}"
+    git -C "${work}" config user.email test@example.com
+    git -C "${work}" config user.name Test
+    printf "one\n" > "${work}/file.txt"
+    git -C "${work}" add file.txt
+    git -C "${work}" commit -qm one
+    git -C "${work}" tag b99
+    printf "two\n" > "${work}/file.txt"
+    git -C "${work}" commit -qam two
+    git -C "${work}" tag -a b100 -m b100
+    git -C "${work}" branch feature
+    git init -q --bare "${mirror}"
+    git -C "${work}" push -q --tags "${mirror}" HEAD:refs/heads/master feature
+
+    local lightweight_commit annotated_commit annotated_object
+    lightweight_commit=$(git -C "${work}" rev-parse "b99^{commit}")
+    annotated_commit=$(git -C "${work}" rev-parse "b100^{commit}")
+    annotated_object=$(git -C "${work}" rev-parse "b100")
+    [ "${annotated_object}" != "${annotated_commit}" ]
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        fixture="$1"
+        git() {
+            if [ "$1" = "ls-remote" ]; then
+                shift 2
+                command git ls-remote "$fixture" "$@"
+            else
+                command git "$@"
+            fi
+        }
+        GIT_RETRY=1
+        GIT_TIMEOUT=10
+        SOURCE_DIR="${TEST_RUNTIME_HOME}/source-does-not-exist"
+        remote_ls_remote "" || exit 10
+        printf "%s\n" "$REMOTE_LS_OUT" > "$TEST_RUNTIME_HOME/enumerated.txt"
+        remote_ls_remote "refs/tags/b100" "refs/tags/b100^{}" || exit 11
+        printf "%s\n" "$REMOTE_LS_OUT" > "$TEST_RUNTIME_HOME/combined.txt"
+        lightweight=$(resolve_tag_ref b99) || exit 12
+        annotated=$(resolve_tag_ref b100) || exit 13
+        printf "%s\n%s\n" "$lightweight" "$annotated" > "$TEST_RUNTIME_HOME/resolved.txt"
+    ' _ "${mirror}"
+    [ "$status" -eq 0 ]
+    grep -q "refs/heads/master" "${TEST_RUNTIME_HOME}/enumerated.txt"
+    grep -q "refs/heads/feature" "${TEST_RUNTIME_HOME}/enumerated.txt"
+    grep -q "refs/tags/b99" "${TEST_RUNTIME_HOME}/enumerated.txt"
+    grep -q "refs/tags/b100" "${TEST_RUNTIME_HOME}/enumerated.txt"
+    grep -q "refs/tags/b100^{}" "${TEST_RUNTIME_HOME}/combined.txt"
+    [ "$(sed -n '1p' "${TEST_RUNTIME_HOME}/resolved.txt")" = "${lightweight_commit}" ]
+    [ "$(sed -n '2p' "${TEST_RUNTIME_HOME}/resolved.txt")" = "${annotated_commit}" ]
+    [ ! -d "${TEST_RUNTIME_HOME}/source-does-not-exist" ]
+}
+
+@test "fix5c-r12-24: remote advertisement is not equivalent to local commit verification" {
+    local work="${TEST_RUNTIME_HOME}/work"
+    git init -q "${work}"
+    git -C "${work}" config user.email test@example.com
+    git -C "${work}" config user.name Test
+    printf "one\n" > "${work}/file.txt"
+    git -C "${work}" add file.txt
+    git -C "${work}" commit -qm one
+    local local_sha remote_sha
+    local_sha=$(git -C "${work}" rev-parse HEAD)
+    remote_sha="2222222222222222222222222222222222222222"
+    [ "${local_sha}" != "${remote_sha}" ]
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        repo="$1"
+        local_sha="$2"
+        remote_sha="$3"
+        SOURCE_DIR="$repo"
+        run_git_network() {
+            printf "%s %s\n" "$remote_sha" "refs/heads/main"
+            return 0
+        }
+        remote_sha_advertised "$remote_sha" || exit 10
+        verify_local_commit_exact "$remote_sha" && exit 11
+        verify_local_commit_exact "$local_sha" || exit 12
+        remote_sha_advertised "$local_sha" && exit 13
+        exit 0
+    ' _ "${work}" "${local_sha}" "${remote_sha}"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r12-25: github provider rejects JSON array response" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "[{\"tag_name\":\"b100\",\"draft\":false,\"prerelease\":false}]" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Malformed JSON response" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-r12-26: github provider rejects missing required boolean fields" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":\"b100\",\"draft\":false}" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "missing required fields" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-r12-27: github provider rejects null required fields" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":\"b100\",\"draft\":null,\"prerelease\":false}" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "invalid field types" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-r12-28: github provider rejects incorrect boolean field types" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":\"b100\",\"draft\":\"false\",\"prerelease\":false}" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "invalid field types" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+@test "fix5c-r12-29: github provider rejects malformed JSON response" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        RELEASE_PROVIDER=github
+        curl() {
+            local out=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -o) out="$2"; shift 2 ;;
+                    -w|--connect-timeout|--max-time|-H) shift 2 ;;
+                    *) shift ;;
+                esac
+            done
+            printf "%s" "{\"tag_name\":" > "$out"
+            printf "200"
+        }
+        resolve_latest_release
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Malformed JSON response" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+}
+
+# ============================================================================
+# R1.3 Regression Tests (fix5c-r13-01 through fix5c-r13-24)
+# ============================================================================
+
+@test "fix5c-r13-01: unqualified ref resolves tag when branch absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo || exit 10
+        [ "$RESOLVED_COMMIT" = "1111111111111111111111111111111111111111" ] || exit 11
+        [ "$RESOLVED_TAG" = "demo" ] || exit 12
+        [ "$SELECTED_VERSION" = "ref (demo)" ] || exit 13
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r13-02: unqualified ref resolves branch when tag absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "2222222222222222222222222222222222222222 refs/heads/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo || exit 10
+        [ "$RESOLVED_COMMIT" = "2222222222222222222222222222222222222222" ] || exit 11
+        [ -z "$RESOLVED_TAG" ] || exit 12
+        [ "$SELECTED_VERSION" = "ref (demo)" ] || exit 13
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r13-03: unqualified tag and branch point to different commits rejected as ambiguous" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "2222222222222222222222222222222222222222 refs/heads/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Ambiguous reference" ]]
+}
+
+@test "fix5c-r13-04: unqualified tag and branch pointing to same commit rejected as ambiguous" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/heads/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Ambiguous reference" ]]
+}
+
+@test "fix5c-r13-05: tag transport failure is not concealed by found branch" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "tag transport failure" >&2
+                    return 128
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "2222222222222222222222222222222222222222 refs/heads/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-06: branch transport failure is not concealed by found tag" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "branch transport failure" >&2
+                    return 128
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-07: tag transport failure fails even when branch absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "tag transport failure" >&2
+                    return 128
+                    ;;
+                *refs/heads/*)
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-08: branch transport failure fails even when tag absent" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "branch transport failure" >&2
+                    return 128
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-09: both namespace queries failing produces failure" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "tag transport failure" >&2
+                    return 128
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "branch transport failure" >&2
+                    return 128
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-10: invalid tag response is not concealed by valid branch" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "not-a-valid-response"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "2222222222222222222222222222222222222222 refs/heads/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-11: invalid branch response is not concealed by valid tag" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            case "$*" in
+                *refs/tags/*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+                *refs/heads/*)
+                    printf "%s\n" "not-a-valid-response"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-12: both namespaces absent reports reference not found" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        run_git_network() {
+            local desc="$1"; shift 2
+            return 0
+        }
+        resolve_ref demo
+    '
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Failed to resolve reference" ]]
+    [[ ! "$output" =~ "Remote repository unavailable" ]]
+}
+
+@test "fix5c-r13-13: qualified tag queries only tag namespace" {
+    local queries="${TEST_RUNTIME_HOME}/queries13"
+    run bash -c '
+        source "$LRB_SCRIPT"
+        qfile="$1"
+        run_git_network() {
+            printf "%s\n" "$*" >> "$qfile"
+            case "$*" in
+                *refs/heads/*)
+                    return 128
+                    ;;
+                *refs/tags/demo*)
+                    printf "%s\n" "1111111111111111111111111111111111111111 refs/tags/demo"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref refs/tags/demo || exit 10
+        [ "$RESOLVED_COMMIT" = "1111111111111111111111111111111111111111" ] || exit 11
+        [ "$RESOLVED_TAG" = "demo" ] || exit 12
+    ' _ "$queries"
+    [ "$status" -eq 0 ]
+    [ -f "$queries" ]
+    grep -q "refs/tags/demo" "$queries"
+    grep -Fq "refs/tags/demo^{}" "$queries"
+    ! grep -q "refs/heads/" "$queries"
+    ! grep -q "refs/tags/refs/tags" "$queries"
+}
+
+@test "fix5c-r13-14: qualified branch queries only branch namespace" {
+    local queries="${TEST_RUNTIME_HOME}/queries14"
+    run bash -c '
+        source "$LRB_SCRIPT"
+        qfile="$1"
+        run_git_network() {
+            printf "%s\n" "$*" >> "$qfile"
+            case "$*" in
+                *refs/tags/*)
+                    return 128
+                    ;;
+                *refs/heads/main*)
+                    printf "%s\n" "2222222222222222222222222222222222222222 refs/heads/main"
+                    return 0
+                    ;;
+            esac
+            return 1
+        }
+        resolve_ref refs/heads/main || exit 10
+        [ "$RESOLVED_COMMIT" = "2222222222222222222222222222222222222222" ] || exit 11
+        [ -z "$RESOLVED_TAG" ] || exit 12
+    ' _ "$queries"
+    [ "$status" -eq 0 ]
+    [ -f "$queries" ]
+    grep -q "refs/heads/main" "$queries"
+    ! grep -q "refs/tags/" "$queries"
+    ! grep -q "refs/heads/refs/heads" "$queries"
+}
+
+@test "fix5c-r13-15: malformed qualified reference rejected without network query" {
+    local marker="${TEST_RUNTIME_HOME}/network15"
+    run bash -c '
+        source "$LRB_SCRIPT"
+        marker="$1"
+        run_git_network() {
+            touch "$marker"
+            return 0
+        }
+        for bad in "refs/tags/" "refs/heads/" "refs/tags/bad name" "refs/heads/a..b"; do
+            if resolve_ref "$bad"; then
+                exit 10
+            fi
+        done
+        [ ! -e "$marker" ] || exit 11
+    ' _ "$marker"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Malformed qualified reference" ]]
+    [ ! -e "$marker" ]
+}
+
+@test "fix5c-r13-16: exact local commit SHA accepted" {
+    local repo="${TEST_RUNTIME_HOME}/repo16"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "exact\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm exact
+    local sha
+    sha=$(git -C "$repo" rev-parse HEAD)
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        sha="$2"
+        DRY_RUN=false
+        resolve_ref "$sha" || exit 10
+        [ "$RESOLVED_COMMIT" = "$sha" ] || exit 11
+        [ -z "$RESOLVED_TAG" ] || exit 12
+        [ "$SELECTED_VERSION" = "ref ($sha)" ] || exit 13
+    ' _ "$repo" "$sha"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r13-17: exact local non-commit object rejected" {
+    local repo="${TEST_RUNTIME_HOME}/repo17"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "base\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm base
+    local blob_sha
+    blob_sha=$(printf "not-a-commit\n" | git -C "$repo" hash-object -w --stdin)
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        blob_sha="$2"
+        DRY_RUN=false
+        resolve_ref "$blob_sha"
+    ' _ "$repo" "$blob_sha"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "not a commit" ]]
+}
+
+@test "fix5c-r13-18: unadvertised exact SHA fetched and verified" {
+    local work="${TEST_RUNTIME_HOME}/work18"
+    local remote="${TEST_RUNTIME_HOME}/remote18.git"
+    local source="${TEST_RUNTIME_HOME}/source18"
+    git init -q "$work"
+    git -C "$work" config user.email test@example.com
+    git -C "$work" config user.name Test
+    printf "one\n" > "${work}/file.txt"
+    git -C "$work" add file.txt
+    git -C "$work" commit -qm one
+    local base_sha
+    base_sha=$(git -C "$work" rev-parse HEAD)
+    printf "two\n" > "${work}/file.txt"
+    git -C "$work" commit -qam two
+    local exact_sha
+    exact_sha=$(git -C "$work" rev-parse HEAD)
+
+    git init -q --bare "$remote"
+    git -C "$work" push -q "$remote" "${base_sha}:refs/heads/master"
+    git -C "$work" push -q "$remote" "${exact_sha}:refs/heads/temp"
+    git -C "$remote" update-ref -d refs/heads/temp
+    [ "$(git -C "$remote" cat-file -t "$exact_sha")" = "commit" ]
+    [ -z "$(git ls-remote "$remote" | grep "$exact_sha" || true)" ]
+    git clone -q --no-local "$remote" "$source"
+    [ -z "$(git -C "$source" cat-file -t "$exact_sha" 2>/dev/null || true)" ]
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        exact_sha="$2"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=true
+        resolve_ref "$exact_sha" || exit 10
+        [ "$RESOLVED_COMMIT" = "$exact_sha" ] || exit 11
+        [ -z "$RESOLVED_TAG" ] || exit 12
+    ' _ "$source" "$exact_sha"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$source" cat-file -t "$exact_sha")" = "commit" ]
+}
+
+@test "fix5c-r13-19: exact SHA fetch refused without fallback" {
+    local repo="${TEST_RUNTIME_HOME}/repo19"
+    local attempt_log="${TEST_RUNTIME_HOME}/fetch_attempts_19"
+    local refused_sha="ffffffffffffffffffffffffffffffffffffffff"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "base\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm base
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        refused_sha="$2"
+        log="$3"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=true
+        GIT_RETRY=1
+        git() {
+            case "$*" in
+                *"fetch --no-tags origin "*)
+                    printf "%s\n" "$*" >> "$log"
+                    printf "%s\n" "fatal: remote error: upload-pack: not our ref" >&2
+                    return 128
+                    ;;
+            esac
+            command git "$@"
+        }
+        resolve_ref "$refused_sha"
+    ' _ "$repo" "$refused_sha" "$attempt_log"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Failed to fetch exact commit" ]]
+    [[ "$output" =~ "No substitute commit" ]]
+    [ "$(wc -l < "$attempt_log")" -eq 1 ]
+    grep -q "$refused_sha" "$attempt_log"
+    ! grep -q "refs/" "$attempt_log"
+}
+
+@test "fix5c-r13-20: fetched object identity mismatch rejected" {
+    local repo="${TEST_RUNTIME_HOME}/repo20"
+    local marker="${TEST_RUNTIME_HOME}/fetched20"
+    local requested_sha="f000000000000000000000000000000000000000"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "wrong\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm wrong
+    local wrong_sha
+    wrong_sha=$(git -C "$repo" rev-parse HEAD)
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        wrong_sha="$2"
+        requested_sha="$3"
+        marker="$4"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=true
+        git() {
+            case "$*" in
+                *"fetch --no-tags origin ${requested_sha}"*)
+                    : > "$marker"
+                    return 0
+                    ;;
+                *"rev-parse --verify ${requested_sha}^{commit}"*)
+                    if [[ -f "$marker" ]]; then
+                        printf "%s\n" "$wrong_sha"
+                        return 0
+                    fi
+                    command git "$@"
+                    ;;
+            esac
+            command git "$@"
+        }
+        resolve_ref "$requested_sha"
+    ' _ "$repo" "$wrong_sha" "$requested_sha" "$marker"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "identity mismatch" ]]
+}
+
+@test "fix5c-r13-21: exact SHA fetch occurs only while lock is held" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime21"
+    run bash -c '
+        set -euo pipefail
+        source "$LRB_SCRIPT"
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=2
+            PLATFORM_COMPILER="GCC 13.3.0"
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CC_VERSION=13.3.0
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+            EFFECTIVE_CXX_VERSION=13.3.0
+            EFFECTIVE_CUDACXX_PATH=""
+            EFFECTIVE_CUDACXX_VERSION=""
+            EFFECTIVE_CUDAHOSTCXX_PATH=""
+            EFFECTIVE_CUDAHOSTCXX_VERSION=""
+        }
+        validate_dependencies() { return 0; }
+        prepare_source_repo() {
+            if [[ -d "$STATE_DIR/locks/build.lock" && -f "$STATE_DIR/locks/build.lock/owner" ]]; then
+                touch "$TEST_RUNTIME_HOME/prepare_locked_21"
+            else
+                touch "$TEST_RUNTIME_HOME/prepare_unlocked_21"
+                return 1
+            fi
+            SOURCE_REPO_PREPARED=true
+            return 0
+        }
+        git() {
+            case "$*" in
+                *"rev-parse --verify"*)
+                    if [[ -f "$TEST_RUNTIME_HOME/fetched_21" ]]; then
+                        printf "%s\n" "d05926e610eaa78888e7ef07e34e8c2d3faa8a6c"
+                        return 0
+                    fi
+                    return 1
+                    ;;
+                *"cat-file -t"*)
+                    return 1
+                    ;;
+            esac
+            return 0
+        }
+        fetch_commit_object() {
+            if [[ -d "$STATE_DIR/locks/build.lock" && -f "$STATE_DIR/locks/build.lock/owner" ]]; then
+                touch "$TEST_RUNTIME_HOME/fetch_locked_21"
+            else
+                touch "$TEST_RUNTIME_HOME/fetch_unlocked_21"
+            fi
+            touch "$TEST_RUNTIME_HOME/fetched_21"
+            return 0
+        }
+        manage_source() { return 0; }
+        configure_build() { BUILD_CMAKE_ARGS=(-DGGML_CUDA=OFF); return 0; }
+        compute_build_fingerprint() {
+            BUILD_FINGERPRINT="abc12345"
+            BUILD_ID=test-build-21
+            return 0
+        }
+        execute_build() { return 0; }
+        main --ref d05926e610eaa78888e7ef07e34e8c2d3faa8a6c --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 0 ]
+    [ -f "${TEST_RUNTIME_HOME}/prepare_locked_21" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/prepare_unlocked_21" ]
+    [ -f "${TEST_RUNTIME_HOME}/fetch_locked_21" ]
+    [ ! -f "${TEST_RUNTIME_HOME}/fetch_unlocked_21" ]
+    [ ! -d "${runtime}/state/locks/build.lock" ]
+}
+
+@test "fix5c-r13-22: dry-run exact SHA never mutates source" {
+    local repo="${TEST_RUNTIME_HOME}/repo22"
+    local marker_dir="${TEST_RUNTIME_HOME}/markers22"
+    local missing_sha="ffffffffffffffffffffffffffffffffffffffff"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "local\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm local
+    local local_sha
+    local_sha=$(git -C "$repo" rev-parse HEAD)
+    local before_head before_refs
+    before_head=$(git -C "$repo" rev-parse HEAD)
+    before_refs=$(git -C "$repo" for-each-ref)
+    mkdir -p "$marker_dir"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        local_sha="$2"
+        missing_sha="$3"
+        marker_dir="$4"
+        DRY_RUN=true
+        prepare_source_repo() { touch "$marker_dir/prepare"; return 0; }
+        fetch_commit_object() { touch "$marker_dir/fetch"; return 0; }
+        run_git_network() {
+            printf "%s %s\n" "$missing_sha" "refs/heads/main"
+            return 0
+        }
+        resolve_ref "$local_sha" || exit 10
+        [ "$RESOLVED_COMMIT" = "$local_sha" ] || exit 11
+        resolve_ref "$missing_sha" && exit 12
+        exit 0
+    ' _ "$repo" "$local_sha" "$missing_sha" "$marker_dir"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Verified full commit SHA ${local_sha}" ]]
+    [[ "$output" =~ "advertised by remote refs but not locally verified" ]]
+    [ ! -e "${marker_dir}/prepare" ]
+    [ ! -e "${marker_dir}/fetch" ]
+    [ "$(git -C "$repo" rev-parse HEAD)" = "$before_head" ]
+    [ "$(git -C "$repo" for-each-ref)" = "$before_refs" ]
+    [ -z "$(git -C "$repo" status --porcelain)" ]
+}
+
+@test "fix5c-r13-23: unique local abbreviated SHA resolves" {
+    local repo="${TEST_RUNTIME_HOME}/repo23"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "abbrev\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm abbrev
+    local full_sha abbrev
+    full_sha=$(git -C "$repo" rev-parse HEAD)
+    abbrev="${full_sha:0:8}"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        full_sha="$2"
+        abbrev="$3"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=true
+        run_git_network() { return 0; }
+        resolve_ref "$abbrev" || exit 10
+        [ "$RESOLVED_COMMIT" = "$full_sha" ] || exit 11
+        [ -z "$RESOLVED_TAG" ] || exit 12
+        [ "$SELECTED_VERSION" = "ref ($abbrev)" ] || exit 13
+    ' _ "$repo" "$full_sha" "$abbrev"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r13-24: ambiguous local abbreviated SHA rejected" {
+    local repo="${TEST_RUNTIME_HOME}/repo24"
+    git init -q "$repo"
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name Test
+    printf "ambiguous\n" > "${repo}/file.txt"
+    git -C "$repo" add file.txt
+    git -C "$repo" commit -qm ambiguous
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        SOURCE_DIR="$1"
+        DRY_RUN=false
+        SOURCE_REPO_PREPARED=true
+        git() {
+            case "$*" in
+                *"rev-parse --verify abc1234^{commit}"*)
+                    printf "%s\n" "fatal: short object ID abc1234 is ambiguous" >&2
+                    return 128
+                    ;;
+            esac
+            command git "$@"
+        }
+        resolve_commit_sha abc1234
+    ' _ "$repo"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Ambiguous or unknown abbreviated SHA" ]]
+}
+
+# ============================================================================
+# FIX.5.C.R1.4 — Optional dependency enforcement (DEF-016)
+# ============================================================================
+
+# Controlled dependency bin without curl, plus pass-through filesystem/date tools.
+make_no_curl_dep_bin() {
+    local mock_bin="$1"
+    mkdir -p "${mock_bin}"
+    local tool real_path
+    for tool in git cmake ninja jq sha256sum; do
+        printf '#!/bin/sh\nexit 0\n' > "${mock_bin}/${tool}"
+        chmod +x "${mock_bin}/${tool}"
+    done
+    for tool in mkdir touch date cat; do
+        real_path=$(command -v "${tool}")
+        printf '#!/bin/sh\nexec "%s" "$@"\n' "${real_path}" > "${mock_bin}/${tool}"
+        chmod +x "${mock_bin}/${tool}"
+    done
+}
+
+# Deterministic platform state so R1.4 tests isolate dependency validation.
+write_r14_platform_stub() {
+    local stub="$1"
+    cat > "${stub}" <<'EOF'
+detect_platform() {
+    PLATFORM_OS=linux
+    PLATFORM_ARCH=x86_64
+    PLATFORM_CPU_COUNT=2
+    PLATFORM_COMPILER="GCC 13.3.0"
+    PLATFORM_CUDA_AVAILABLE=false
+    PLATFORM_CUDA_VERSION=""
+    PLATFORM_NVIDIA_GPU=false
+    PLATFORM_METAL_AVAILABLE=false
+    DEFAULT_BACKEND=cpu
+    EFFECTIVE_CC_PATH=/usr/bin/gcc
+    EFFECTIVE_CC_VERSION=13.3.0
+    EFFECTIVE_CXX_PATH=/usr/bin/g++
+    EFFECTIVE_CXX_VERSION=13.3.0
+    EFFECTIVE_CUDACXX_PATH=""
+    EFFECTIVE_CUDACXX_VERSION=""
+    EFFECTIVE_CUDAHOSTCXX_PATH=""
+    EFFECTIVE_CUDAHOSTCXX_VERSION=""
+}
+EOF
+}
+
+@test "fix5c-r14-01: default latest operation does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin01"
+    local stub="${TEST_RUNTIME_HOME}/stub01.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime01"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --latest --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-02: explicit Git provider does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin02"
+    local stub="${TEST_RUNTIME_HOME}/stub02.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime02"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --latest --release-provider git --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-03: explicit GitHub latest provider requires curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin03"
+    local stub="${TEST_RUNTIME_HOME}/stub03.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime03"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --latest --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "requires curl" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14-04: environment-selected GitHub latest provider requires curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin04"
+    local stub="${TEST_RUNTIME_HOME}/stub04.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime04"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER
+        export LLAMA_RELEASE_PROVIDER=github
+        main --check --latest --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "requires curl" ]]
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14-05: CLI Git provider overrides GitHub environment provider without requiring curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin05"
+    local stub="${TEST_RUNTIME_HOME}/stub05.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime05"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER
+        export LLAMA_RELEASE_PROVIDER=github
+        main --check --latest --release-provider git --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-06: CLI GitHub provider overrides Git environment provider and requires curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin06"
+    local stub="${TEST_RUNTIME_HOME}/stub06.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime06"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER
+        export LLAMA_RELEASE_PROVIDER=git
+        main --check --latest --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "requires curl" ]]
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14-07: nightly operation does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin07"
+    local stub="${TEST_RUNTIME_HOME}/stub07.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime07"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --nightly --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+    [[ "$output" =~ "Optional dependencies" ]]
+    [[ ! "$output" =~ "- curl" ]]
+}
+
+@test "fix5c-r14-08: explicit tag operation does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin08"
+    local stub="${TEST_RUNTIME_HOME}/stub08.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime08"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --ref b100 --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-09: explicit branch operation does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin09"
+    local stub="${TEST_RUNTIME_HOME}/stub09.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime09"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --ref master --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-10: explicit SHA operation does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin10"
+    local stub="${TEST_RUNTIME_HOME}/stub10.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime10"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --ref d05926e610eaa78888e7ef07e34e8c2d3faa8a6c --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+}
+
+@test "fix5c-r14-11: missing curl with GitHub latest fails without fallback, network access, or runtime mutation" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin11"
+    local stub="${TEST_RUNTIME_HOME}/stub11.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime11"
+    local marker="${TEST_RUNTIME_HOME}/git_invoked"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+    cat > "${mock_bin}/git" <<'EOF'
+#!/bin/sh
+: > "$LRB_GIT_MARKER"
+exit 0
+EOF
+    chmod +x "${mock_bin}/git"
+
+    run bash -c '
+        export PATH="$1"
+        export LRB_GIT_MARKER="$4"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --latest --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}" "${marker}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "Release provider 'github' requires curl" ]]
+    [[ "$output" =~ "--release-provider git" ]]
+    [[ ! "$output" =~ "Resolving latest release from git tags" ]]
+    [ ! -e "${marker}" ]
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14-12: help, info, and dependency reporting remain usable without curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin12"
+    local stub="${TEST_RUNTIME_HOME}/stub12.sh"
+    local runtime="${TEST_RUNTIME_HOME}/runtime12"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+
+    run bash -c '
+        export PATH="$1"
+        "$BASH" "$LRB_SCRIPT" --help
+    ' _ "${mock_bin}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "USAGE:" ]]
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --info --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --nightly --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}/check"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+    [[ "$output" =~ "Optional dependencies" ]]
+    [[ ! "$output" =~ "- curl" ]]
+}
+
+# ============================================================================
+# FIX.5.C.R1.4.FIX — Explicit version selector identity (DEF-026)
+# ============================================================================
+
+write_r14fix_git_stub() {
+    local stub="$1"
+    cat > "${stub}" <<'EOF'
+git() {
+    printf '%s\n' "$*" >> "${R14FIX_GIT_LOG}"
+    if [ "$1" != "ls-remote" ]; then
+        return 0
+    fi
+    shift 2
+    local patterns=" $* "
+    case "${patterns}" in
+        *" refs/tags/b* "*)
+            : > "${R14FIX_MARKER_DIR}/latest_resolution"
+            printf '%s %s\n' "1111111111111111111111111111111111111111" "refs/tags/b99"
+            printf '%s %s\n' "2222222222222222222222222222222222222222" "refs/tags/b100"
+            return 0
+            ;;
+        *" refs/tags/b100 "*)
+            printf '%s %s\n' "2222222222222222222222222222222222222222" "refs/tags/b100"
+            return 0
+            ;;
+        *" refs/tags/latest "*)
+            : > "${R14FIX_MARKER_DIR}/ref_resolution"
+            printf '%s %s\n' "3333333333333333333333333333333333333333" "refs/tags/latest"
+            return 0
+            ;;
+        *" refs/tags/nightly "*)
+            : > "${R14FIX_MARKER_DIR}/ref_resolution"
+            printf '%s %s\n' "3333333333333333333333333333333333333333" "refs/tags/nightly"
+            return 0
+            ;;
+        *" HEAD "*)
+            : > "${R14FIX_MARKER_DIR}/nightly_resolution"
+            printf '%s %s\n' "4444444444444444444444444444444444444444" "HEAD"
+            return 0
+            ;;
+    esac
+    return 0
+}
+EOF
+}
+
+@test "fix5c-r14fix-01: explicit latest selector uses latest resolution" {
+    local stub="${TEST_RUNTIME_HOME}/stub01.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git01.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git01.log"
+    local markers="${TEST_RUNTIME_HOME}/markers01"
+    local runtime="${TEST_RUNTIME_HOME}/runtime01"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --latest --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving latest release from git tags" ]]
+    [[ "$output" =~ "Resolved tag: b100" ]]
+    [ -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    [ ! -f "${markers}/ref_resolution" ]
+    grep -q "refs/tags/b\\*" "${git_log}"
+}
+
+@test "fix5c-r14fix-02: explicit nightly selector uses nightly resolution" {
+    local stub="${TEST_RUNTIME_HOME}/stub02.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git02.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git02.log"
+    local markers="${TEST_RUNTIME_HOME}/markers02"
+    local runtime="${TEST_RUNTIME_HOME}/runtime02"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --nightly --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving nightly" ]]
+    [[ "$output" =~ "Resolved commit: 4444444444444444444444444444444444444444" ]]
+    [ -f "${markers}/nightly_resolution" ]
+    [ ! -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/ref_resolution" ]
+    grep -q " HEAD$" "${git_log}"
+}
+
+@test "fix5c-r14fix-03: reference named latest uses explicit reference resolution" {
+    local stub="${TEST_RUNTIME_HOME}/stub03.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git03.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git03.log"
+    local markers="${TEST_RUNTIME_HOME}/markers03"
+    local runtime="${TEST_RUNTIME_HOME}/runtime03"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref latest --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: latest" ]]
+    [[ "$output" =~ "Resolved commit: 3333333333333333333333333333333333333333" ]]
+    [[ ! "$output" =~ "Resolving latest release from git tags" ]]
+    [ -f "${markers}/ref_resolution" ]
+    [ ! -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    grep -q "refs/tags/latest" "${git_log}"
+    grep -q "refs/heads/latest" "${git_log}"
+}
+
+@test "fix5c-r14fix-04: reference named nightly uses explicit reference resolution" {
+    local stub="${TEST_RUNTIME_HOME}/stub04.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git04.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git04.log"
+    local markers="${TEST_RUNTIME_HOME}/markers04"
+    local runtime="${TEST_RUNTIME_HOME}/runtime04"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref nightly --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: nightly" ]]
+    [[ "$output" =~ "Resolved commit: 3333333333333333333333333333333333333333" ]]
+    [[ ! "$output" =~ "Resolving nightly" ]]
+    [ -f "${markers}/ref_resolution" ]
+    [ ! -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    grep -q "refs/tags/nightly" "${git_log}"
+    grep -q "refs/heads/nightly" "${git_log}"
+}
+
+@test "fix5c-r14fix-05: reference named latest with GitHub provider does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin05"
+    local stub="${TEST_RUNTIME_HOME}/stub05.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git05.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git05.log"
+    local markers="${TEST_RUNTIME_HOME}/markers05"
+    local runtime="${TEST_RUNTIME_HOME}/runtime05"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --ref latest --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+    [[ ! "$output" =~ "- curl" ]]
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        have_cmd() {
+            if [ "$1" = "curl" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref latest --release-provider github --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}/dry"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: latest" ]]
+    [[ ! "$output" =~ "requires curl" ]]
+    [ -f "${markers}/ref_resolution" ]
+}
+
+@test "fix5c-r14fix-06: reference named nightly with GitHub provider does not require curl" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin06"
+    local stub="${TEST_RUNTIME_HOME}/stub06.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git06.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git06.log"
+    local markers="${TEST_RUNTIME_HOME}/markers06"
+    local runtime="${TEST_RUNTIME_HOME}/runtime06"
+    make_no_curl_dep_bin "${mock_bin}"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export PATH="$1"
+        source "$LRB_SCRIPT"
+        source "$2"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --check --ref nightly --release-provider github --backend cpu --output "$3"
+    ' _ "${mock_bin}" "${stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Dependency validation passed" ]]
+    [[ ! "$output" =~ "- curl" ]]
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        have_cmd() {
+            if [ "$1" = "curl" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref nightly --release-provider github --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}/dry"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: nightly" ]]
+    [[ ! "$output" =~ "requires curl" ]]
+    [ -f "${markers}/ref_resolution" ]
+}
+
+@test "fix5c-r14fix-07: GitHub latest dry-run without curl fails before network access or runtime mutation" {
+    local stub="${TEST_RUNTIME_HOME}/stub07.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git07.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git07.log"
+    local markers="${TEST_RUNTIME_HOME}/markers07"
+    local curl_log="${TEST_RUNTIME_HOME}/curl07.log"
+    local runtime="${TEST_RUNTIME_HOME}/runtime07"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        have_cmd() {
+            if [ "$1" = "curl" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        curl() { touch "$6"; return 1; }
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --latest --release-provider github --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}" "${curl_log}"
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "requires curl" ]]
+    [[ ! "$output" =~ "Resolving latest release from git tags" ]]
+    [ ! -e "${git_log}" ]
+    [ ! -e "${curl_log}" ]
+    [ ! -d "${runtime}" ]
+    [ ! -f "${markers}/latest_resolution" ]
+}
+
+@test "fix5c-r14fix-08: Git latest dry-run without curl reaches Git reference resolution" {
+    local stub="${TEST_RUNTIME_HOME}/stub08.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git08.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git08.log"
+    local markers="${TEST_RUNTIME_HOME}/markers08"
+    local runtime="${TEST_RUNTIME_HOME}/runtime08"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        have_cmd() {
+            if [ "$1" = "curl" ]; then return 1; fi
+            command -v "$1" >/dev/null 2>&1
+        }
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --latest --release-provider git --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving latest release from git tags" ]]
+    [[ "$output" =~ "Resolved tag: b100" ]]
+    [ -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    [ ! -f "${markers}/ref_resolution" ]
+    grep -q "refs/tags/b100" "${git_log}"
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14fix-09: explicit reference named latest reaches reference resolution during dry-run" {
+    local stub="${TEST_RUNTIME_HOME}/stub09.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git09.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git09.log"
+    local markers="${TEST_RUNTIME_HOME}/markers09"
+    local runtime="${TEST_RUNTIME_HOME}/runtime09"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref latest --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: latest" ]]
+    [[ ! "$output" =~ "Resolving latest release from git tags" ]]
+    [[ "$output" =~ "Resolved commit: 3333333333333333333333333333333333333333" ]]
+    [ -f "${markers}/ref_resolution" ]
+    [ ! -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    grep -q "refs/tags/latest" "${git_log}"
+    grep -q "refs/heads/latest" "${git_log}"
+    [ ! -d "${runtime}" ]
+}
+
+@test "fix5c-r14fix-10: explicit reference named nightly reaches reference resolution during dry-run" {
+    local stub="${TEST_RUNTIME_HOME}/stub10.sh"
+    local git_stub="${TEST_RUNTIME_HOME}/git10.sh"
+    local git_log="${TEST_RUNTIME_HOME}/git10.log"
+    local markers="${TEST_RUNTIME_HOME}/markers10"
+    local runtime="${TEST_RUNTIME_HOME}/runtime10"
+    write_r14_platform_stub "${stub}"
+    write_r14fix_git_stub "${git_stub}"
+    mkdir -p "${markers}"
+
+    run bash -c '
+        export R14FIX_GIT_LOG="$1"
+        export R14FIX_MARKER_DIR="$2"
+        source "$LRB_SCRIPT"
+        source "$3"
+        source "$4"
+        unset RELEASE_PROVIDER LLAMA_RELEASE_PROVIDER
+        main --dry-run --ref nightly --backend cpu --output "$5"
+    ' _ "${git_log}" "${markers}" "${stub}" "${git_stub}" "${runtime}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Resolving explicit reference: nightly" ]]
+    [[ ! "$output" =~ "Resolving nightly" ]]
+    [[ "$output" =~ "Resolved commit: 3333333333333333333333333333333333333333" ]]
+    [ -f "${markers}/ref_resolution" ]
+    [ ! -f "${markers}/latest_resolution" ]
+    [ ! -f "${markers}/nightly_resolution" ]
+    grep -q "refs/tags/nightly" "${git_log}"
+    grep -q "refs/heads/nightly" "${git_log}"
+    [ ! -d "${runtime}" ]
+}
+
+# ============================================================================
+# FIX.5.C.R1.5 — Safe Network Process Supervision
+# ============================================================================
+
+r15_write_process_tree() {
+    local script="$1"
+    cat >"${script}" <<'EOF'
+#!/bin/bash
+trap '' TERM
+bash -c 'trap "" TERM; while [ ! -e "${R15_PID_FILE}.ready" ]; do sleep 0.01; done; sleep 30 & grandchild=$!; printf "%s\n" "$grandchild" >> "$R15_PID_FILE"; wait' &
+child=$!
+printf '%s\n' "$$" "$child" >"${R15_PID_FILE}"
+touch "${R15_PID_FILE}.ready"
+wait
+EOF
+    chmod +x "${script}"
+}
+
+r15_make_git_stub() {
+    local mock_bin="$1"
+    local body="$2"
+    mkdir -p "${mock_bin}"
+    {
+        printf '#!/bin/sh\n'
+        printf '%s\n' "${body}"
+    } >"${mock_bin}/git"
+    chmod +x "${mock_bin}/git"
+}
+
+r15_pid_is_gone() {
+	if kill -0 "$1" 2>/dev/null; then
+		return 1
+	fi
+	return 0
+}
+
+@test "fix5c-r15-01: detects GNU timeout with kill-after support" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; find_gnu_timeout; printf "%s\n" "$GNU_TIMEOUT_BIN"'
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "timeout" ]]
+}
+
+@test "fix5c-r15-02: rejects non-GNU timeout implementations" {
+    local mock_bin="${TEST_RUNTIME_HOME}/nongnu"
+    mkdir -p "${mock_bin}"
+    for tool in timeout gtimeout; do
+        cat >"${mock_bin}/${tool}" <<'EOF'
+#!/bin/sh
+echo "timeout (non-GNU)"
+exit 0
+EOF
+        chmod +x "${mock_bin}/${tool}"
+    done
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; find_gnu_timeout'
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "requires GNU timeout" ]]
+}
+
+@test "fix5c-r15-03: fails closed when no compatible timeout exists" {
+    local mock_bin="${TEST_RUNTIME_HOME}/missing-timeout"
+    mkdir -p "${mock_bin}"
+    for tool in timeout gtimeout; do
+        cat >"${mock_bin}/${tool}" <<'EOF'
+#!/bin/sh
+echo "timeout (non-GNU)"
+exit 0
+EOF
+        chmod +x "${mock_bin}/${tool}"
+    done
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_with_timeout 1 1 true'
+    [ "$status" -eq 125 ]
+    [[ "$output" =~ "requires GNU timeout" ]]
+}
+
+@test "fix5c-r15-04: missing compatible timeout prevents Git network execution" {
+    local mock_bin="${TEST_RUNTIME_HOME}/no-timeout-bin"
+    local marker="${TEST_RUNTIME_HOME}/git-called"
+    mkdir -p "${mock_bin}"
+    for tool in timeout gtimeout; do
+        cat >"${mock_bin}/${tool}" <<'EOF'
+#!/bin/sh
+echo "timeout (non-GNU)"
+exit 0
+EOF
+        chmod +x "${mock_bin}/${tool}"
+    done
+    cat >"${mock_bin}/git" <<'EOF'
+#!/bin/sh
+: >"$R15_GIT_MARKER"
+EOF
+    chmod +x "${mock_bin}/git"
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_GIT_MARKER="${marker}" GIT_RETRY=3 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network check ls-remote origin HEAD'
+    [ "$status" -eq 125 ]
+    [ ! -e "${marker}" ]
+}
+
+@test "fix5c-r15-05: accepts gtimeout when it exposes GNU kill-after behavior" {
+    local mock_bin="${TEST_RUNTIME_HOME}/gtimeout-bin"
+    local real_timeout
+    real_timeout=$(command -v timeout || command -v gtimeout)
+    mkdir -p "${mock_bin}"
+    cat >"${mock_bin}/timeout" <<'EOF'
+#!/bin/sh
+echo "not GNU timeout"
+exit 1
+EOF
+    cat >"${mock_bin}/gtimeout" <<EOF
+#!/bin/sh
+exec "${real_timeout}" "\$@"
+EOF
+    chmod +x "${mock_bin}/timeout" "${mock_bin}/gtimeout"
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; find_gnu_timeout; printf "%s\n" "$GNU_TIMEOUT_BIN"'
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "gtimeout" ]]
+}
+
+@test "fix5c-r15-06: rejects GNU timeout without kill-after support" {
+    local mock_bin="${TEST_RUNTIME_HOME}/old-timeout"
+    mkdir -p "${mock_bin}"
+    for tool in timeout gtimeout; do
+        cat >"${mock_bin}/${tool}" <<'EOF'
+#!/bin/sh
+case "$1" in
+    --version) echo "timeout (GNU coreutils) 1.0" ;;
+    --help) echo "Usage: timeout duration command" ;;
+    *) exit 0 ;;
+esac
+EOF
+        chmod +x "${mock_bin}/${tool}"
+    done
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; find_gnu_timeout'
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r15-07: validates supported GIT_KILL_AFTER bounds" {
+    run env GIT_KILL_AFTER=1 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; validate_network_config'
+    [ "$status" -eq 0 ]
+    run env GIT_KILL_AFTER=60 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; validate_network_config'
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r15-08: rejects invalid GIT_KILL_AFTER values" {
+    run env GIT_KILL_AFTER=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; validate_network_config'
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "GIT_KILL_AFTER" ]]
+    run env GIT_KILL_AFTER=61 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; validate_network_config'
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r15-09: classifies supervised timeout as transient" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; is_transient_network_error "" true'
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r15-10: does not retry an unmarked command exit 124" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; is_transient_network_error "" false'
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r15-11: classifies temporary DNS failure as transient" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; is_transient_network_error "Could not resolve host: example.test" false'
+    [ "$status" -eq 0 ]
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; is_transient_network_error "Connection timed out" false'
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5c-r15-12: does not classify authentication failure as transient" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; is_transient_network_error "Authentication failed" false'
+    [ "$status" -eq 1 ]
+}
+
+@test "fix5c-r15-13: preserves successful command stdout and stderr" {
+    local script="${TEST_RUNTIME_HOME}/output.sh"
+    cat >"${script}" <<'EOF'
+#!/bin/sh
+echo network-output
+echo network-diagnostic >&2
+EOF
+    chmod +x "${script}"
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_with_timeout 3 1 "$1"' _ "${script}"
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "network-output" ]]
+    [[ "$output" =~ "network-diagnostic" ]]
+}
+
+@test "fix5c-r15-14: sends SIGTERM on timeout and records confirmed timeout" {
+    local script="${TEST_RUNTIME_HOME}/term.sh"
+    local pid_file="${TEST_RUNTIME_HOME}/term.pid"
+    local marker="${TEST_RUNTIME_HOME}/timeout.marker"
+    cat >"${script}" <<'EOF'
+#!/bin/sh
+echo "$$" >"$R15_PID_FILE"
+exec sleep 30
+EOF
+    chmod +x "${script}"
+    run env R15_PID_FILE="${pid_file}" GIT_TIMEOUT_MARKER="${marker}" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; if run_with_timeout 1 1 "$1"; then rc=0; else rc=$?; fi; exit "$rc"' _ "${script}"
+    [ "$status" -eq 124 ]
+    [ -e "${marker}" ]
+    local pid
+    pid=$(cat "${pid_file}")
+    r15_pid_is_gone "${pid}"
+}
+
+@test "fix5c-r15-15: escalates SIGTERM to SIGKILL for an ignoring process" {
+    local script="${TEST_RUNTIME_HOME}/kill.sh"
+    local pid_file="${TEST_RUNTIME_HOME}/kill.pid"
+    cat >"${script}" <<'EOF'
+#!/bin/sh
+trap '' TERM
+echo "$$" >"$R15_PID_FILE"
+exec sleep 30
+EOF
+    chmod +x "${script}"
+    run env R15_PID_FILE="${pid_file}" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; if run_with_timeout 1 1 "$1"; then rc=0; else rc=$?; fi; exit "$rc"' _ "${script}"
+    [ "$status" -eq 137 ]
+    local pid
+    pid=$(cat "${pid_file}")
+    r15_pid_is_gone "${pid}"
+}
+
+@test "fix5c-r15-16: terminates real parent, child, and grandchild processes" {
+    local script="${TEST_RUNTIME_HOME}/tree.sh"
+    local pid_file="${TEST_RUNTIME_HOME}/tree.pids"
+    r15_write_process_tree "${script}"
+    run env R15_PID_FILE="${pid_file}" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; if run_with_timeout 1 1 "$1"; then rc=0; else rc=$?; fi; exit "$rc"' _ "${script}"
+    [ "$status" -eq 137 ]
+    [ "$(wc -l <"${pid_file}")" -eq 3 ]
+    while read -r pid; do
+        r15_pid_is_gone "${pid}"
+    done <"${pid_file}"
+}
+
+@test "fix5c-r15-17: cleans same-group descendant after parent exits successfully" {
+    local script="${TEST_RUNTIME_HOME}/orphan.sh"
+    local pid_file="${TEST_RUNTIME_HOME}/orphan.pid"
+    cat >"${script}" <<'EOF'
+#!/bin/sh
+sleep 30 &
+echo "$!" >"$R15_PID_FILE"
+exit 0
+EOF
+    chmod +x "${script}"
+    run env R15_PID_FILE="${pid_file}" bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_with_timeout 3 1 "$1"' _ "${script}"
+    [ "$status" -eq 0 ]
+    local pid
+    pid=$(cat "${pid_file}")
+    r15_pid_is_gone "${pid}"
+}
+
+@test "fix5c-r15-18: supervises shell-function Git mocks without watchdog fallback" {
+    run bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; git() { echo supervised-function; }; run_git_network test version'
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "supervised-function" ]]
+}
+
+@test "fix5c-r15-19: terminates child spawned by shell-function Git mock" {
+    local pid_file="${TEST_RUNTIME_HOME}/function-child.pid"
+    run env R15_PID_FILE="${pid_file}" GIT_TIMEOUT=1 GIT_KILL_AFTER=1 GIT_RETRY=1 bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        git() { sleep 30 & echo "$!" >"$R15_PID_FILE"; wait; }
+        if run_git_network test ls-remote origin HEAD; then rc=0; else rc=$?; fi
+        exit "$rc"
+    '
+    [ "$status" -eq 124 ] || [ "$status" -eq 137 ]
+    local pid
+    pid=$(cat "${pid_file}")
+    r15_pid_is_gone "${pid}"
+}
+
+@test "fix5c-r15-20: retries a transient connection failure then succeeds" {
+    local mock_bin="${TEST_RUNTIME_HOME}/retry"
+    local count_file="${TEST_RUNTIME_HOME}/retry.count"
+    r15_make_git_stub "${mock_bin}" 'n=0; [ ! -f "$R15_COUNT_FILE" ] || n=$(cat "$R15_COUNT_FILE"); n=$((n + 1)); echo "$n" >"$R15_COUNT_FILE"; if [ "$n" -eq 1 ]; then echo "Connection refused" >&2; exit 1; fi; echo recovered'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=2 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network retry ls-remote origin HEAD'
+    [ "$status" -eq 0 ]
+    [ "$(cat "${count_file}")" -eq 2 ]
+    [[ "$output" =~ "recovered" ]]
+}
+
+@test "fix5c-r15-21: stops transient retries at configured attempt limit" {
+    local mock_bin="${TEST_RUNTIME_HOME}/retry-limit"
+    local count_file="${TEST_RUNTIME_HOME}/retry-limit.count"
+    r15_make_git_stub "${mock_bin}" 'n=0; [ ! -f "$R15_COUNT_FILE" ] || n=$(cat "$R15_COUNT_FILE"); n=$((n + 1)); echo "$n" >"$R15_COUNT_FILE"; echo "Connection refused" >&2; exit 1'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=2 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network retry ls-remote origin HEAD'
+    [ "$status" -eq 1 ]
+    [ "$(cat "${count_file}")" -eq 2 ]
+}
+
+@test "fix5c-r15-22: does not retry authentication failures" {
+    local mock_bin="${TEST_RUNTIME_HOME}/auth"
+    local count_file="${TEST_RUNTIME_HOME}/auth.count"
+    r15_make_git_stub "${mock_bin}" 'n=0; [ ! -f "$R15_COUNT_FILE" ] || n=$(cat "$R15_COUNT_FILE"); n=$((n + 1)); echo "$n" >"$R15_COUNT_FILE"; echo "Authentication failed" >&2; exit 128'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=3 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network retry ls-remote origin HEAD'
+    [ "$status" -eq 128 ]
+    [ "$(cat "${count_file}")" -eq 1 ]
+}
+
+@test "fix5c-r15-23: does not retry unmarked Git exit status 124" {
+    local mock_bin="${TEST_RUNTIME_HOME}/exit124"
+    local count_file="${TEST_RUNTIME_HOME}/exit124.count"
+    r15_make_git_stub "${mock_bin}" 'echo x >>"$R15_COUNT_FILE"; exit 124'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=3 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network retry ls-remote origin HEAD'
+    [ "$status" -eq 124 ]
+    [ "$(wc -l <"${count_file}")" -eq 1 ]
+}
+
+@test "fix5c-r15-24: retries timeout only after process-group cleanup confirms termination" {
+    local mock_bin="${TEST_RUNTIME_HOME}/timeout-retry"
+    local count_file="${TEST_RUNTIME_HOME}/timeout-retry.count"
+    local pid_file="${TEST_RUNTIME_HOME}/timeout-retry.pids"
+    r15_make_git_stub "${mock_bin}" 'echo "$$" >>"$R15_PID_FILE"; exec sleep 30'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" R15_PID_FILE="${pid_file}" GIT_TIMEOUT=1 GIT_KILL_AFTER=1 GIT_RETRY=2 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; run_git_network retry ls-remote origin HEAD'
+    [ "$status" -eq 124 ] || [ "$status" -eq 137 ]
+    [ "$(wc -l <"${pid_file}")" -eq 2 ]
+    while read -r pid; do
+        r15_pid_is_gone "${pid}"
+    done <"${pid_file}"
+}
+
+@test "fix5c-r15-25: malformed remote response does not trigger retry" {
+    local mock_bin="${TEST_RUNTIME_HOME}/malformed-remote"
+    local count_file="${TEST_RUNTIME_HOME}/malformed-remote.count"
+    r15_make_git_stub "${mock_bin}" 'echo x >>"$R15_COUNT_FILE"; echo "bad response"; exit 0'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=3 GIT_RETRY_DELAY=0 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; remote_ls_remote "refs/tags/b1"'
+    [ "$status" -eq 3 ]
+    [ "$(wc -l <"${count_file}")" -eq 1 ]
+}
+
+@test "fix5c-r15-26: ls-remote uses bounded Git network runner" {
+    local mock_bin="${TEST_RUNTIME_HOME}/ls-remote"
+    local log="${TEST_RUNTIME_HOME}/ls-remote.log"
+    r15_make_git_stub "${mock_bin}" 'echo "$*" >>"$R15_GIT_LOG"; echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/tags/b1"'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_GIT_LOG="${log}" GIT_RETRY=1 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; remote_ls_remote "refs/tags/b1"'
+    [ "$status" -eq 0 ]
+    grep -q '^ls-remote ' "${log}"
+}
+
+@test "fix5c-r15-27: clone execution uses bounded logged Git runner" {
+    local mock_bin="${TEST_RUNTIME_HOME}/clone"
+    local log="${TEST_RUNTIME_HOME}/clone.log"
+    r15_make_git_stub "${mock_bin}" 'echo "$*" >>"$R15_GIT_LOG"'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_GIT_LOG="${log}" GIT_RETRY=1 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; LOG_FILE=""; run_network_git_logged clone clone https://example.test/repo.git /tmp/repo'
+    [ "$status" -eq 0 ]
+    grep -q '^clone ' "${log}"
+}
+
+@test "fix5c-r15-28: fetch execution uses bounded logged Git runner" {
+    local mock_bin="${TEST_RUNTIME_HOME}/fetch"
+    local log="${TEST_RUNTIME_HOME}/fetch.log"
+    r15_make_git_stub "${mock_bin}" 'echo "$*" >>"$R15_GIT_LOG"'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_GIT_LOG="${log}" GIT_RETRY=1 bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; LOG_FILE=""; run_network_git_logged fetch -C /tmp/repo fetch origin --tags --prune'
+    [ "$status" -eq 0 ]
+    grep -q -- '-C /tmp/repo fetch origin --tags --prune' "${log}"
+}
+
+@test "fix5c-r15-29: does not retry when process-group termination is unconfirmed" {
+    local mock_bin="${TEST_RUNTIME_HOME}/unconfirmed"
+    local count_file="${TEST_RUNTIME_HOME}/unconfirmed.count"
+    r15_make_git_stub "${mock_bin}" 'echo x >>"$R15_COUNT_FILE"; exit 0'
+    run env PATH="${mock_bin}:/usr/bin:/bin" R15_COUNT_FILE="${count_file}" GIT_RETRY=3 GIT_RETRY_DELAY=0 bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        run_with_timeout() { echo 1 >"$R15_COUNT_FILE"; : >"$GIT_UNCONFIRMED_MARKER"; return 125; }
+        if run_git_network test ls-remote origin HEAD; then rc=0; else rc=$?; fi
+        exit "$rc"
+    '
+    [ "$status" -eq 125 ]
+    [ "$(cat "${count_file}")" -eq 1 ]
+}
+
+@test "fix5c-r15-30: preserves owned runtime lock when termination is unconfirmed" {
+    local lock_dir="${TEST_RUNTIME_HOME}/state/locks/build.lock"
+    mkdir -p "${lock_dir}"
+    run env LOCK_TEST_DIR="${lock_dir}" GIT_RETRY=1 bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        LOCK_FILE="${LOCK_TEST_DIR}"
+        LOCK_TOKEN="r15-token"
+        LOCK_ACQUIRED=true
+        printf "pid=%s\nhost=%s\ntoken=%s\nacquired=1\n" "$$" "$(uname -n)" "${LOCK_TOKEN}" >"${LOCK_FILE}/owner"
+        run_with_timeout() { : >"$GIT_UNCONFIRMED_MARKER"; return 125; }
+        run_git_network test ls-remote origin HEAD || true
+        cleanup
+    '
+    [ "$status" -eq 0 ]
+    [ -d "${lock_dir}" ]
+    [ -f "${lock_dir}/.network-termination-unconfirmed" ]
 }
