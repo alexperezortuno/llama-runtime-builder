@@ -52,6 +52,8 @@ Fingerprint includes:
 
 ## Security Considerations
 
+- Git network commands use GNU timeout process-group supervision with SIGTERM/SIGKILL escalation and fail closed without compatible timeout support
+- An unconfirmed process-group termination preserves the runtime lock
 - Never installs dependencies automatically
 - Never uses sudo
 - Validates source repository ownership before operations
@@ -71,6 +73,8 @@ Fingerprint includes:
 
 ## Dependencies
 
-Mandatory: `git`, `cmake`, `ninja`, `curl`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`).
+Mandatory: `git`, `cmake`, `ninja`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`).
 
-Optional: `ccache`, `nvidia-smi`/`nvcc` (for CUDA detection).
+Optional: `ccache`, `nvidia-smi`/`nvcc` (for CUDA detection), `curl` (required only for `--latest` with `--release-provider github`; default provider is `git`).
+
+Git network operations require GNU Coreutils `timeout` (`gtimeout` on macOS) with `--kill-after` support.
