@@ -42,6 +42,7 @@ nav:
     - FIX.5.D Reproducibility: tasks/LRB-001.FIX.5.D.md
   - Audits:
     - Defect Register: audits/LRB-001-defect-register.md
+    - FIX.5.D.1.A RUNPATH Investigation: audits/LRB-001.FIX.5.D.1.A-runpath-investigation.md
 
 extra:
   version:
