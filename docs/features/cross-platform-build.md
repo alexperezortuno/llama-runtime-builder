@@ -8,7 +8,7 @@ Implements a lightweight, cross-platform Bash utility for building and storing v
 
 1. **Platform Detection**: OS, architecture, CPU count, compiler, GPU backend, CUDA availability
 2. **Dependency Validation**: Mandatory tools, backend-specific deps, optional accelerators
-3. **Version Resolution**: Latest release, nightly HEAD, or explicit ref → exact commit SHA
+3. **Version Resolution**: Provider-selected release tag, nightly HEAD, or explicit ref → exact commit SHA
 4. **Source Management**: Clone/fetch/checkout detached HEAD in managed directory
 5. **Build Configuration**: CMake with Ninja, Release build, backend-specific options
 6. **Build Execution**: Compile with configurable jobs, verify binary produced
@@ -30,7 +30,7 @@ Implements a lightweight, cross-platform Bash utility for building and storing v
 llama-builder.sh [OPTIONS]
 
 Version selectors (one required):
-  --latest          Latest non-draft, non-prerelease release
+  --latest          Resolve release; default Git provider selects highest numeric bNNNN tag
   --nightly         Upstream default branch HEAD
   --ref <ref>       Tag, branch, or commit SHA
 
@@ -49,9 +49,13 @@ Information:
   --check           Dependency validation only
 
 Environment:
-  LLAMA_RUNTIME_HOME   Override runtime root
-  LLAMA_CUDA_ARCH      Override CUDA architecture (e.g., 86)
-  CC                   C compiler executable override
+LLAMA_RUNTIME_HOME   Override runtime root
+LLAMA_CUDA_ARCH      Override CUDA architecture (e.g., 86)
+LLAMA_RELEASE_PROVIDER  git (default) or github; applies to --latest
+GIT_TIMEOUT            Git network attempt deadline, default 60 seconds
+GIT_RETRY              Maximum classified transient attempts, default 3
+GIT_RETRY_DELAY        Fixed retry delay, default 1 second
+CC                   C compiler executable override
   CXX                  C++ compiler executable override
   CUDAHOSTCXX          CUDA host compiler executable override
   CUDACXX              CUDA compiler executable override
@@ -200,6 +204,8 @@ $LLAMA_RUNTIME_HOME/
 
 ## Known Limitations
 
+- GNU timeout does not guarantee termination of descendants after its direct command exits early; the builder detects a surviving recorded process group, fails closed, and preserves the owned lock without terminating those descendants.
+- Descendants that leave the supervised process group are outside the containment guarantee. Manual recovery requires verifying no process can mutate the protected runtime.
 - No automatic production promotion
 - No inference testing or benchmarks
 - No cross-compilation
@@ -226,26 +232,6 @@ bats tests/lrb.bats
 mkdocs build --strict
 ```
 
-## Operator Commands for Physical Validation
+## Physical Validation Evidence
 
-### macOS Metal Build
-```bash
-./llama-builder.sh --latest --backend metal --jobs 8 --output ~/AI/runtime
-```
-
-Dry-run validation without CUDA toolkit:
-```bash
-./llama-builder.sh --ref 3ea58b123c87a5a9f414fd9cd7476092655e6b8f --backend metal --jobs 8 --output "$HOME/AI/runtime-test" --dry-run
-```
-
-### Linux CUDA Build
-```bash
-./llama-builder.sh --latest --backend cuda --jobs 8 --output ~/AI/runtime
-```
-
-### Linux CPU Build
-```bash
-./llama-builder.sh --latest --backend cpu --jobs 8 --output ~/AI/runtime
-```
-
-All physical builds remain `HUMAN_VALIDATION_PENDING` until operator provides evidence.
+Historical operator-provided physical builds exist for Linux CUDA and macOS ARM64 Metal on upstream commit `3ea58b123c87a5a9f414fd9cd7476092655e6b8f`. Those builds predate the current corrected builder. Physical validation of the current builder remains `HUMAN_VALIDATION_PENDING`; FIX.5.V tracks Linux CUDA and macOS ARM64 Metal validation, artifact integrity, independent inference/SSE checks, reuse, corruption recovery, and platform-specific supervision.

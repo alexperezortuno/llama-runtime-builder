@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - 2026-12-28
+
+- Reconciled current documentation with R1.5.FIX.1 acceptance and pending R1.6 operator review.
+- Documented GNU timeout supervision boundaries, lock recovery requirements, release-provider semantics, and exact reference verification.
+- Reconciled defect identifiers and acceptance evidence without changing production or test files.
+
 ## [0.1.0-fix.5.B] - 2024-12-20
 
 - Implement cryptographic binary integrity verification for release reuse (DEF-011). Builder now verifies `llama-server` SHA256 against stored metadata and re-validates via `--version`/`--help` before reuse.
