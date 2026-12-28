@@ -1046,3 +1046,222 @@ nothing to commit, working tree clean
 ---
 
 **Audit complete. Awaiting operator review for FIX.5.B, FIX.5.C, FIX.5.D implementation.**
+---
+
+# Current Addendum — LRB-001.FIX.5.C.R1.2.DOC
+
+Added: 2026-12-21
+Scope: documentation-only correction. No implementation, test, or runtime change.
+Repairs: the 54-line replacement that removed the historical register body.
+
+## Historical record versus current decisions
+
+Everything above this heading is the historical LRB-001.FIX.5.A audit record. It was generated 2026-12-18 and last updated 2026-12-20 at commit `09730ae`. It is preserved verbatim.
+
+Its statuses, evidence, severity ratings, acceptance matrix, remediation sequence, and risks describe that audit only. Later work does not rewrite them. Current implementation decisions are recorded in this addendum and in `docs/tasks/LRB-001.FIX.5.C.md` only.
+
+## Superseded historical recommendations
+
+The following historical proposals are superseded as proposals. The original text remains above as historical record. No defect status is changed by this table.
+
+| Historical item | Historical proposal | Current position |
+|---|---|---|
+| DEF-002 / DEF-004 | Option B: GitHub Releases API for `--latest` | Implemented in FIX.5.C. Proposal superseded. Historical status unchanged. |
+| DEF-001 | Remove or guard `fetch_commit_object` | Implemented in FIX.5.C. Proposal superseded. Historical status unchanged. |
+| DEF-005 | `GIT_TIMEOUT` / `GIT_RETRY` with portable timeout wrapper | Implemented in FIX.5.C. Proposal superseded. Historical status unchanged. |
+| DEF-006 / DEF-007 | Error-file pattern to avoid subshell variable loss | Implemented in FIX.5.C. Proposal superseded. Historical status unchanged. |
+| DEF-008 | Strip `refs/tags/` and `refs/heads/` prefixes | Implemented in FIX.5.C. Proposal superseded. Historical status unchanged. |
+| DEF-009 | Acquire lock before any mutable source operation | Implemented in FIX.5.B. Historical status already CLOSED. |
+
+No later work recorded in this document closes DEF-003 or DEF-012. Their historical proposals stay valid and unimplemented.
+
+## Defect entries DEF-022 through DEF-025
+
+These entries were added by the R1.2 reconciliation and corrected by R1.2.DOC. Defect IDs are not renumbered.
+
+## DEF-022 — Lost R1.1 Regression Coverage
+
+**Status**: RECONCILED — reconstructed coverage; equivalence with the original tests not established
+**Severity**: MEDIUM
+**Confidence**: HIGH for the loss, LOW for equivalence
+
+**Root Cause**: R1.1 regression tests `fix5c-r11-01` through `fix5c-r11-15` were never committed to reachable Git history. Commits `c7a390c` (network configuration validation) and `e25530f` (regression tests) exist, but later commits did not preserve the original test implementations.
+
+**Evidence**:
+
+- `git log --oneline --grep='R1.1'` returned no results.
+- `git log --oneline --grep='fix5c-r11'` returned no results.
+- `git log --oneline` listed `c7a390c` and `e25530f` as regression test additions.
+- `git grep 'fix5c-r11-'` in test files returned no matches before reconstruction.
+
+**Correction**: Reconstructed 15 R1.1 regression tests from the approved requirements and the existing `validate_network_config` implementation. Added `fix5c-r11-01` through `fix5c-r11-15` to `tests/lrb.bats`.
+
+**Verification**:
+
+- Source inspection: `grep -c '@test "fix5c-r11-' tests/lrb.bats` = 15 test definitions.
+- Execution evidence: the full Bats suite was observed earlier at 186 tests, 0 failures.
+- The suite was not rerun during this documentation-only correction because implementation and test hashes are unchanged.
+
+**Remaining Limitation**: The original implementations cannot be recovered from Git history. The reconstructed tests reflect the approved R1.1 requirements only. Exact equivalence with the original tests has not been established. Test counts alone do not prove equivalent coverage.
+
+## DEF-023 — Tag Resolution Regression Failures
+
+**Status**: RECONCILED
+**Severity**: MEDIUM
+**Confidence**: HIGH
+
+**Root Cause**:
+
+- `network: successful git tag resolution` failed because the `git()` mock in the test did not handle combined multi-pattern queries (`refs/tags/b*`).
+- `fix5c-a07a` failed because the `git()` mock did not return the peeled commit for annotated tags (`refs/tags/b100^{}`).
+- `fix5c-a08` failed because the `curl()` mock did not return the expected GitHub API URL (`https://api.github.com/repos/ggml-org/llama.cpp/releases/latest`).
+
+**Evidence**:
+
+- Test failures reported `malformed response (invalid response)` for `network: successful git tag resolution`.
+- `fix5c-a07a` resolved the lightweight tag commit but not the peeled commit for the annotated tag.
+- `fix5c-a08` resolved the correct commit but failed GitHub API URL validation.
+
+**Correction**: Updated the `git()` mocks in `tests/lrb.bats` to handle combined pattern queries, return the peeled commit for annotated tags, and return the correct GitHub API URL.
+
+**Verification**:
+
+- The three tests passed in the previously observed full-suite run (186 tests, 0 failures).
+- The suite was not rerun during this documentation-only correction because implementation and test hashes are unchanged.
+- Withdrawn claim: an earlier revision of this entry cited `grep -c '^not ok' tests/lrb.bats` falling from 3 to 0. That command counts matching lines in test source. It does not execute Bats and cannot verify test outcomes.
+
+**Remaining Limitation**: Mock behavior now matches the corrected implementation. No production logic was changed by this defect.
+
+## DEF-024 — Incomplete R1.2 Acceptance Coverage
+
+**Status**: RECONCILED — added coverage; adequacy not proven
+**Severity**: MEDIUM
+**Confidence**: HIGH for the gap, LOW for adequacy
+
+**Root Cause**:
+
+- No test for real isolated Git repository enumeration (`fix5c-r12-23`).
+- No test for remote advertisement versus local commit verification mismatch (`fix5c-r12-24`).
+- No strict GitHub JSON validation tests (`fix5c-r12-25` through `fix5c-r12-29`).
+
+**Evidence**:
+
+- `git branch -a` and `git log` showed no R1.2 coverage in the original `tests/lrb.bats`.
+- `grep -c '@test "fix5c-r12-' tests/lrb.bats` was 0 before reconstruction.
+
+**Correction**: Added 7 R1.2 regression tests, `fix5c-r12-23` through `fix5c-r12-29`, to `tests/lrb.bats`.
+
+**Verification**:
+
+- Source inspection: `grep -c '@test "fix5c-r12-' tests/lrb.bats` = 29 test definitions, including the 7 added tests.
+- Execution evidence: the full Bats suite was observed earlier at 186 tests, 0 failures.
+- The suite was not rerun during this documentation-only correction because implementation and test hashes are unchanged.
+
+**Remaining Limitation**: Test definition counts do not prove coverage adequacy. Coverage adequacy remains an operator judgement.
+
+## DEF-025 — Formatting Violations
+
+**Status**: RESOLVED
+**Severity**: LOW
+**Confidence**: HIGH
+
+**Root Cause**: `shfmt -w llama-builder.sh` reformatted indentation in case statements within `resolve_latest_release_github` and `resolve_tag_ref`.
+
+**Evidence**:
+
+- `git diff` showed 42 line changes (26 insertions, 16 deletions), mostly case statement reindentation.
+- `shfmt -d llama-builder.sh` returned exit 0 after the change.
+
+**Correction**: Applied `shfmt -w` to `llama-builder.sh` to normalize indentation.
+
+**Verification**: `shfmt -d llama-builder.sh` returns exit 0 and `shellcheck llama-builder.sh` returns exit 0.
+
+**Remaining Limitation**: None for formatting. This entry records formatting only and does not verify behaviour.
+
+## DEF-026 — Implicit Selector Type Inference and Optional Curl Dependency Misalignment
+
+**Status**: RESOLVED
+**Severity**: MEDIUM
+**Confidence**: HIGH
+
+**Root Cause**:
+1. `main` inferred selector type (`latest`, `nightly`, `ref`) implicitly from `SELECTED_REF` value ("latest", "nightly", or arbitrary strings). An explicit reference named `--ref latest` or `--ref nightly` was incorrectly categorized as `latest` or `nightly`, causing improper resolution behavior and conditional curl requirements.
+2. `require_curl_for_github_latest` checked `SELECTED_REF == "latest"` instead of explicit selector identity, leading to unnecessary curl dependency enforcement or omission.
+
+**Correction**:
+1. Introduced dedicated global variable `SELECTOR_TYPE` with values `latest`, `nightly`, `ref`.
+2. Updated `parse_args` to explicitly set `SELECTOR_TYPE` for `--latest`, `--nightly`, and `--ref`.
+3. Updated `require_curl_for_github_latest` to check effective release provider equal to `github` and explicit `SELECTOR_TYPE` equal to `latest`.
+4. Added 10 regression test scenarios (`fix5c-r14fix-01` through `fix5c-r14fix-10`) in `tests/lrb.bats`.
+
+**Verification**: All 232 Bats tests pass. Static analysis (`bash -n`, `shellcheck`, `shfmt`), strict MkDocs build, and `git diff --check` all pass.
+
+## Preserved content check
+
+Preserved from the historical register: DEF-001 through DEF-012, physical validation evidence for DEF-003 and DEF-012, the FIX.5.A acceptance matrix, the remediation sequence, the decisions requiring operator approval, and the risk list.
+
+Preserved from the R1.2 reconciliation: DEF-022 through DEF-025. Added DEF-026 after reconciliation.
+
+## Documentation validation (R1.2.DOC)
+
+| Command | Exit code | Result |
+|---|---|---|
+| `git diff --check` | 0 | PASS |
+| `mkdocs build --strict` | 0 | PASS |
+
+## Remaining open work
+
+- DEF-003 (PARTIALLY_CONFIRMED) and DEF-012 (PARTIALLY_CONFIRMED) are open.
+- DEF-022 and DEF-024 coverage is reconstructed. Equivalence and adequacy are unproven.
+- LRB-001.FIX.5.C is not complete.
+- R1.2 is not operator-accepted.
+
+---
+
+**Documentation correction complete. Awaiting operator acceptance.**
+
+---
+
+# Current Addendum — LRB-001.FIX.5.C.R1.5
+
+Added: 2026-12-28
+Scope: safe supervision for Git network processes. Historical audit text above remains unchanged.
+
+## DEF-027 — Unsafe Bash Timeout Fallback and Unconfirmed Descendant Cleanup
+
+**Status**: MITIGATED WITH PROCESS-GROUP BOUNDARY; operator review pending
+**Severity**: HIGH
+**Confidence**: HIGH
+
+**Root Cause**: The prior `run_with_timeout` fallback polled a direct child PID, signaled only that PID and its immediate children, and could not reliably terminate or confirm deeper descendants. It also ran without a timeout when neither `timeout` nor `gtimeout` existed.
+
+**Correction**:
+
+- Require GNU Coreutils `timeout` or `gtimeout` with `--kill-after` support.
+- Fail closed when no compatible supervisor exists. Remove the Bash watchdog fallback.
+- Use process-group SIGTERM and SIGKILL escalation.
+- Check the supervised process group after command completion. Clean remaining same-group descendants.
+- Mark timeout separately from a Git command that independently exits 124.
+- Retry only classified transient failures after confirmed cleanup.
+- Preserve the owned runtime lock when process-group termination cannot be confirmed.
+- Add 30 scenarios (`fix5c-r15-01` through `fix5c-r15-30`), bringing source inventory from 232 to 262 test definitions.
+
+**Verification Evidence**:
+
+- GNU Coreutils 9.4 is available locally.
+- Parent, child, and grandchild termination passed in the temporary Bats-compatible runner.
+- All 30 new scenarios passed in that runner.
+- `bash -n llama-builder.sh`, `shellcheck llama-builder.sh`, `shfmt -d llama-builder.sh`, strict MkDocs, and `git diff --check` pass.
+- Official full-suite execution is blocked: `bats` is unavailable. No packages were installed.
+
+**Remaining Limitation**: Process-group supervision cannot detect a descendant that deliberately leaves its process group, including via `setsid`. The implementation makes no guarantee for detached descendants. Operator review must decide whether this boundary satisfies R1.5.
+
+## DEF-013 status preservation
+
+DEF-013 remains unresolved. R1.5 does not change its status or claim to address it.
+
+## R1.5 acceptance evidence
+
+The original detailed R1.5 specification was not present in the workspace or reachable Git history. The AC-01 through AC-37 matrix in `docs/tasks/LRB-001.FIX.5.C.md` maps the explicit operator requirements to current evidence and marks unavailable gates as blocked.
+
+**R1.5 implementation stopped. Awaiting operator review and official Bats execution.**
