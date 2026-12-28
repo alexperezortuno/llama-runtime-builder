@@ -44,6 +44,12 @@
 | `LLAMA_RUNTIME_HOME` | Override default runtime directory |
 | `LLAMA_CUDA_ARCH` | Override detected CUDA architecture (e.g., 86) |
 | `LLAMA_RELEASE_PROVIDER` | Release provider for `--latest`: `git` (default) or `github` |
+| `GIT_TIMEOUT` | Maximum seconds for each Git network command; default `60`, range `1`–`3600` |
+| `GIT_KILL_AFTER` | Seconds between SIGTERM and SIGKILL escalation; default `5`, range `1`–`60` |
+| `GIT_RETRY` | Maximum attempts for classified transient network failures; default `3`, range `1`–`10` |
+| `GIT_RETRY_DELAY` | Initial retry delay in seconds; doubles after each retry; default `1`, range `0`–`60` |
+
+Git network commands require GNU `timeout` with `--kill-after` support. Linux uses `timeout`; macOS uses `gtimeout` from GNU Coreutils. The builder does not use a Bash watchdog fallback. Timeout supervision signals the command process group and verifies that group exits; it cannot detect descendants that deliberately leave that process group.
 
 ## Release Providers (`--latest` only)
 
@@ -61,6 +67,8 @@ Precedence:
 3. Default: `git`
 
 Git tags do not expose GitHub draft or prerelease metadata. The highest numeric Git tag is not guaranteed to be the latest official GitHub release. Select `--release-provider github` when official release semantics are required.
+
+`curl` is optional for the builder. It becomes mandatory only for `--latest` with the `github` provider (whether selected by CLI or `LLAMA_RELEASE_PROVIDER`). If `curl` is missing in that configuration, the builder fails with a nonzero exit code and suggests `--release-provider git`; it never silently falls back. GitHub REST API access is opt-in.
 
 An explicitly selected `github` provider never falls back silently to `git`. If it fails, the builder reports an actionable diagnostic that names `--release-provider git` and `LLAMA_RELEASE_PROVIDER=git`.
 
