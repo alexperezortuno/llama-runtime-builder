@@ -29,17 +29,18 @@
 
 ### Missing dependencies
 
-**Error**: Lists missing `git`, `cmake`, `ninja`, `curl`, `jq`, or compiler
+**Error**: Lists missing `git`, `cmake`, `ninja`, `jq`, or compiler. `curl` is listed only when required by `--latest` with `--release-provider github`.
 
 **Solution**: Install missing packages:
 ```bash
 # Linux
-sudo apt install git cmake ninja-build curl jq gcc g++
+sudo apt install git cmake ninja-build jq gcc g++
 
 # macOS
 xcode-select --install
-brew install cmake ninja curl jq
+brew install cmake ninja jq
 ```
+`curl` is optional; install it only when selecting the GitHub release provider (`--latest --release-provider github`). Missing `curl` fails without silent provider fallback; use `--release-provider git` to stay on the Git provider.
 
 ### jq missing for version resolution
 
@@ -142,6 +143,16 @@ A GitHub token is not required. If `GITHUB_TOKEN` is set, it is sent only to the
 **Cause**: The default `git` provider could not inspect remote tags, or no valid `bNNNN` tag exists.
 
 **Solution**: Verify network access to the upstream repository or use a compatible Git mirror. Bounded timeouts and retries apply (`GIT_TIMEOUT`, `GIT_RETRY`). The `git` provider does not require `curl` or authentication for public repositories.
+
+### GNU timeout unavailable or unsafe process termination
+
+**Error**: `Safe Git network execution requires GNU timeout with --kill-after support (timeout or gtimeout).`
+
+**Cause**: Git network operations need GNU Coreutils timeout supervision. The builder fails closed instead of running an unbounded Bash watchdog.
+
+**Solution**: On Linux, verify GNU `timeout` is on `PATH`. On macOS, install GNU Coreutils and verify `gtimeout` is on `PATH`. Set `GIT_TIMEOUT` and `GIT_KILL_AFTER` to tune bounds.
+
+If the builder reports that process-group termination could not be confirmed, it preserves the runtime lock. Do not remove that lock until you verify no related Git processes remain. Descendants that deliberately leave the supervised process group cannot be detected by this implementation.
 
 ### Source directory not official repository
 
