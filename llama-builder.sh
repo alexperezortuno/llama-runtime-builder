@@ -21,10 +21,10 @@ readonly BUILD_SCHEMA_VERSION="1"
 # Network and timeout defaults
 GIT_TIMEOUT="${GIT_TIMEOUT:-60}"
 GIT_RETRY="${GIT_RETRY:-3}"
-GIT_KILL_AFTER="${GIT_KILL_AFTER:-5}"
 HTTP_CONNECT_TIMEOUT="${HTTP_CONNECT_TIMEOUT:-10}"
 HTTP_MAX_TIME="${HTTP_MAX_TIME:-30}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+readonly NETWORK_KILL_AFTER=5
 
 # Release provider defaults (FIX.5.C amendment)
 readonly DEFAULT_RELEASE_PROVIDER="git"
@@ -73,7 +73,6 @@ SOURCE_REPO_PREPARED=false
 RELEASE_PROVIDER=""
 RELEASE_PROVIDER_CLI=""
 GNU_TIMEOUT_BIN=""
-PRESERVE_RUNTIME_LOCK=false
 
 # ============================================================================
 # Utility functions
@@ -124,7 +123,6 @@ validate_network_config() {
 	for spec in \
 		"GIT_TIMEOUT 60 1 3600" \
 		"GIT_RETRY 3 1 10" \
-		"GIT_KILL_AFTER 5 1 60" \
 		"GIT_RETRY_DELAY 1 0 60" \
 		"HTTP_CONNECT_TIMEOUT 10 1 300" \
 		"HTTP_MAX_TIME 30 1 3600"; do
@@ -152,6 +150,7 @@ validate_network_config() {
 			error "Invalid ${var_name}='${value}': out of range (${min}-${max})."
 			return 1
 		fi
+		printf -v "${var_name}" '%s' "${norm}"
 	done
 	return 0
 }
@@ -188,41 +187,52 @@ process_group_state() {
 	esac
 }
 
-# Bound command and descendant lifetime using GNU timeout process groups.
+# Bound command and same-process-group descendant lifetime using GNU timeout.
 run_with_timeout() {
 	local timeout_sec="$1"
-	local kill_after="$2"
 	shift
-	shift
-	local command_name="$1"
-	local timeout_bin timeout_pid rc=0 group_state
-	local command_err timeout_err
+	local timeout_bin timeout_pid rc=0 group_state group_id caller_group
+	local command_err timeout_err group_file operation_dir
+	local operation_marker="${GIT_OPERATION_MARKER:-}"
+	local unconfirmed_marker="${GIT_UNCONFIRMED_MARKER:-}"
 
 	if ! find_gnu_timeout; then
 		return 125
 	fi
 	timeout_bin="${GNU_TIMEOUT_BIN}"
-	command_err=$(mktemp) || return 125
-	timeout_err=$(mktemp) || {
-		rm -f "${command_err}"
+	operation_dir=$(mktemp -d) || return 125
+	command_err="${operation_dir}/command.stderr"
+	timeout_err="${operation_dir}/timeout.stderr"
+	group_file="${operation_dir}/process-group"
+	caller_group=$(ps -o pgid= -p "$$" 2>/dev/null) || {
+		rm -rf "${operation_dir}"
 		return 125
 	}
-
-	if [[ "$(type -t "${command_name}" 2>/dev/null || true)" == "function" ]]; then
-		export -f "${command_name?}" || {
-			rm -f "${command_err}" "${timeout_err}"
-			error "Cannot supervise shell function '${command_name}'."
-			return 125
-		}
-		GIT_COMMAND_STDERR_FILE="${command_err}" LC_ALL=C "${timeout_bin}" \
-			--verbose --signal=TERM --kill-after="${kill_after}s" "${timeout_sec}s" \
-			bash -c "[[ \"\$(type -t \"\$1\")\" == \"function\" ]] || exit 125; \"\$@\" 2>\"\${GIT_COMMAND_STDERR_FILE}\"" \
-			bash "$@" 2>"${timeout_err}" &
-	else
-		GIT_COMMAND_STDERR_FILE="${command_err}" LC_ALL=C "${timeout_bin}" \
-			--verbose --signal=TERM --kill-after="${kill_after}s" "${timeout_sec}s" \
-			bash -c "exec \"\$@\" 2>\"\${GIT_COMMAND_STDERR_FILE}\"" bash "$@" 2>"${timeout_err}" &
+	caller_group="${caller_group//[[:space:]]/}"
+	if [[ -z "${caller_group}" || ! "${caller_group}" =~ ^[0-9]+$ ]]; then
+		rm -rf "${operation_dir}"
+		return 125
 	fi
+
+	if [[ -n "${operation_marker}" ]] && ! : >"${operation_marker}"; then
+		error "Could not mark active Git operation; refusing to start network command."
+		rm -rf "${operation_dir}"
+		return 125
+	fi
+	# shellcheck disable=SC2016
+	GIT_COMMAND_STDERR_FILE="${command_err}" \
+		GIT_PROCESS_GROUP_FILE="${group_file}" \
+		GIT_CALLER_GROUP="${caller_group}" \
+		LC_ALL=C "${timeout_bin}" \
+		--verbose --signal=TERM --kill-after="${NETWORK_KILL_AFTER}s" "${timeout_sec}s" \
+		bash -c '
+			group=$(ps -o pgid= -p "$$")
+			group="${group//[[:space:]]/}"
+			case "$group" in *[!0-9]*|"") exit 125 ;; esac
+			[ "$group" != "$GIT_CALLER_GROUP" ] || exit 125
+			printf "%s\n" "$group" >"$GIT_PROCESS_GROUP_FILE" || exit 125
+			exec "$@" 2>"$GIT_COMMAND_STDERR_FILE"
+		' bash "$@" 2>"${timeout_err}" &
 	timeout_pid=$!
 	wait "${timeout_pid}" || rc=$?
 
@@ -232,27 +242,56 @@ run_with_timeout() {
 		[[ -n "${GIT_TIMEOUT_MARKER:-}" ]]; then
 		: >"${GIT_TIMEOUT_MARKER}"
 	fi
-	rm -f "${command_err}" "${timeout_err}"
-
-	if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
-	if [[ ${group_state} -ne 1 ]]; then
-		kill -TERM -- "-${timeout_pid}" 2>/dev/null || true
-		sleep "${kill_after}"
-		if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
-		if [[ ${group_state} -ne 1 ]]; then
-			kill -KILL -- "-${timeout_pid}" 2>/dev/null || true
-			sleep 1
-			if process_group_state "${timeout_pid}"; then group_state=0; else group_state=$?; fi
-		fi
+	group_id=$(cat "${group_file}" 2>/dev/null || true)
+	if [[ -z "${group_id}" || ! "${group_id}" =~ ^[0-9]+$ ]]; then
+		group_state=2
+	else
+		process_group_state "${group_id}" || group_state=$?
 	fi
-	if [[ ${group_state} -ne 1 ]]; then
-		if [[ -n "${GIT_UNCONFIRMED_MARKER:-}" ]]; then
-			: >"${GIT_UNCONFIRMED_MARKER}"
-		fi
-		error "Could not confirm termination of Git process group ${timeout_pid}; preserving runtime lock."
+	if [[ ${group_state:-0} -ne 1 ]]; then
+		[[ -n "${unconfirmed_marker}" ]] && : >"${unconfirmed_marker}"
+		error "Could not confirm termination of Git process group; preserving runtime lock. Inspect Git processes before manual lock recovery."
+		rm -rf "${operation_dir}"
 		return 125
 	fi
-	return ${rc}
+	if [[ -n "${operation_marker}" ]]; then
+		rm -f "${operation_marker}"
+	fi
+	rm -rf "${operation_dir}"
+	return "${rc}"
+}
+
+# Classify only after supervision and process-group cleanup are confirmed.
+classify_git_network_outcome() {
+	local rc="$1"
+	local timed_out="$2"
+	local err_text="$3"
+	if [[ "${timed_out}" == "true" && ${rc} -eq 124 ]]; then
+		printf '%s\n' "confirmed-timeout"
+		return 0
+	fi
+	if [[ "${timed_out}" == "true" && ${rc} -eq 137 ]]; then
+		printf '%s\n' "forced-termination"
+		return 0
+	fi
+	case "${rc}" in
+	0) printf '%s\n' "success" ;;
+	124 | 137) printf '%s\n' "ambiguous-termination" ;;
+	125) printf '%s\n' "supervisor-failure" ;;
+	126 | 127) printf '%s\n' "command-execution-failure" ;;
+	1 | 128) if is_transient_network_error "${err_text}" false; then
+		printf '%s\n' "transient-git-failure"
+	else
+		printf '%s\n' "permanent-git-failure"
+	fi ;;
+	*)
+		if [[ ${rc} -ge 129 && ${rc} -le 192 ]]; then
+			printf '%s\n' "unknown-termination"
+		else
+			printf '%s\n' "permanent-git-failure"
+		fi
+		;;
+	esac
 }
 
 is_transient_network_error() {
@@ -272,38 +311,35 @@ is_transient_network_error() {
 run_git_network() {
 	local desc="$1"
 	shift
+	validate_network_config || return 125
 	local max_attempts="${GIT_RETRY:-3}"
-	if [[ ! "${max_attempts}" =~ ^[0-9]+$ ]] || [[ ${max_attempts} -lt 1 ]]; then
-		max_attempts=1
-	fi
 	local timeout_sec="${GIT_TIMEOUT:-60}"
-	local kill_after="${GIT_KILL_AFTER:-5}"
 	local retry_delay="${GIT_RETRY_DELAY:-1}"
-	local attempt=1 delay="${retry_delay}"
+	local attempt=1 outcome
 
 	while [[ ${attempt} -le ${max_attempts} ]]; do
-		local out_file err_file timeout_marker unconfirmed_marker rc=0 err_text timed_out=false
+		local out_file err_file timeout_marker unconfirmed_marker operation_marker rc=0 err_text timed_out=false
 		out_file=$(mktemp)
 		err_file=$(mktemp)
 		timeout_marker=$(mktemp)
 		if [[ "${LOCK_ACQUIRED:-false}" == "true" && -n "${LOCK_FILE:-}" ]]; then
 			unconfirmed_marker="${LOCK_FILE}/.network-termination-unconfirmed"
+			operation_marker="${LOCK_FILE}/.network-operation-active"
 		else
 			unconfirmed_marker=$(mktemp)
+			operation_marker=""
 			rm -f "${unconfirmed_marker}"
 		fi
 		rm -f "${timeout_marker}"
-		(
-			export GIT_TERMINAL_PROMPT=0
-			export GIT_ASKPASS=true
-			export SSH_ASKPASS=true
+		GIT_TERMINAL_PROMPT=0 \
+			GIT_ASKPASS=true \
+			SSH_ASKPASS=true \
 			GIT_TIMEOUT_MARKER="${timeout_marker}" \
-				GIT_UNCONFIRMED_MARKER="${unconfirmed_marker}" \
-				run_with_timeout "${timeout_sec}" "${kill_after}" git "$@"
-		) >"${out_file}" 2>"${err_file}" || rc=$?
+			GIT_UNCONFIRMED_MARKER="${unconfirmed_marker}" \
+			GIT_OPERATION_MARKER="${operation_marker}" \
+			run_with_timeout "${timeout_sec}" git "$@" >"${out_file}" 2>"${err_file}" || rc=$?
 		[[ -e "${timeout_marker}" ]] && timed_out=true
 		if [[ -e "${unconfirmed_marker}" ]]; then
-			PRESERVE_RUNTIME_LOCK=true
 			cat "${out_file}"
 			cat "${err_file}" >&2
 			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
@@ -311,7 +347,9 @@ run_git_network() {
 			return 125
 		fi
 
-		if [[ ${rc} -eq 0 ]]; then
+		err_text=$(cat "${err_file}" 2>/dev/null || true)
+		outcome=$(classify_git_network_outcome "${rc}" "${timed_out}" "${err_text}")
+		if [[ "${outcome}" == "success" ]]; then
 			cat "${out_file}"
 			if [[ -s "${err_file}" ]]; then cat "${err_file}" >&2; fi
 			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
@@ -319,13 +357,12 @@ run_git_network() {
 			return 0
 		fi
 
-		err_text=$(cat "${err_file}" 2>/dev/null || true)
-		if is_transient_network_error "${err_text}" "${timed_out}" && [[ ${attempt} -lt ${max_attempts} ]]; then
-			warn "Transient network failure during ${desc} (attempt ${attempt}/${max_attempts}): ${err_text:-exit ${rc}}. Retrying in ${delay}s."
+		if { [[ "${outcome}" == "confirmed-timeout" || "${outcome}" == "transient-git-failure" ]]; } &&
+			[[ ${attempt} -lt ${max_attempts} ]]; then
+			warn "Transient network failure during ${desc} (attempt ${attempt}/${max_attempts}): ${err_text:-exit ${rc}}. Retrying in ${retry_delay}s."
 			rm -f "${out_file}" "${err_file}" "${timeout_marker}"
 			if [[ "${LOCK_ACQUIRED:-false}" != "true" ]]; then rm -f "${unconfirmed_marker}"; fi
-			if [[ ${delay} -gt 0 ]]; then sleep "${delay}"; fi
-			delay=$((delay * 2))
+			if [[ ${retry_delay} -gt 0 ]]; then sleep "${retry_delay}"; fi
 			attempt=$((attempt + 1))
 			continue
 		fi
@@ -1110,7 +1147,8 @@ resolve_ref() {
 	# Exact 40-character commit SHA: verify exact object identity directly.
 	if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
 		local exact_commit
-		if exact_commit=$(resolve_commit_sha "${ref}"); then
+		if resolve_commit_sha "${ref}" >/dev/null; then
+			exact_commit="${COMMIT_RESOLUTION_RESULT}"
 			RESOLVED_COMMIT="${exact_commit}"
 			RESOLVED_TAG=""
 			SELECTED_VERSION="ref (${ref})"
@@ -1166,8 +1204,9 @@ resolve_ref() {
 	# Try as commit SHA (full or abbreviated)
 	if [[ "${ref}" =~ ^[0-9a-f]{7,40}$ ]]; then
 		local commit
-		commit=$(resolve_commit_sha "${ref}" || true)
-		if [[ -n "${commit}" ]]; then
+		COMMIT_RESOLUTION_RESULT=""
+		if resolve_commit_sha "${ref}" >/dev/null; then
+			commit="${COMMIT_RESOLUTION_RESULT}"
 			RESOLVED_COMMIT="${commit}"
 			RESOLVED_TAG="" # Explicit SHA has no associated release tag unless resolved via one
 			SELECTED_VERSION="ref (${ref})"
@@ -1251,11 +1290,14 @@ resolve_branch_ref() {
 resolve_commit_sha() {
 	local sha="$1"
 	local resolved=""
+	COMMIT_RESOLUTION_RESULT=""
 
 	# Full SHA (40 hex chars) - verify it's a commit object
 	if [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		resolved=$(verify_commit_object "${sha}") || return 1
+		verify_commit_object "${sha}" >/dev/null || return 1
+		resolved="${COMMIT_RESOLUTION_RESULT}"
 		if [[ -n "${resolved}" ]]; then
+			COMMIT_RESOLUTION_RESULT="${resolved}"
 			info "Verified full commit SHA ${sha}"
 			echo "${resolved}"
 			return 0
@@ -1275,6 +1317,7 @@ resolve_commit_sha() {
 			if [[ -d "${SOURCE_DIR}/.git" ]]; then
 				resolved=$(resolve_abbrev_local "${sha}" || true)
 				if [[ -n "${resolved}" ]]; then
+					COMMIT_RESOLUTION_RESULT="${resolved}"
 					info "Resolved abbreviated SHA ${sha} to ${resolved} (local)"
 					echo "${resolved}"
 					return 0
@@ -1292,6 +1335,7 @@ resolve_commit_sha() {
 
 		resolved=$(resolve_abbrev_local "${sha}" || true)
 		if [[ -n "${resolved}" ]]; then
+			COMMIT_RESOLUTION_RESULT="${resolved}"
 			info "Resolved abbreviated SHA ${sha} to ${resolved}"
 			echo "${resolved}"
 			return 0
@@ -1309,6 +1353,7 @@ resolve_commit_sha() {
 verify_commit_object() {
 	local sha="$1"
 	local local_rc=0
+	COMMIT_RESOLUTION_RESULT=""
 
 	if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		error "Malformed commit SHA '${sha}': expected exactly 40 lowercase hexadecimal characters."
@@ -1319,6 +1364,7 @@ verify_commit_object() {
 	if [[ -d "${SOURCE_DIR}/.git" ]]; then
 		verify_local_commit_exact "${sha}" || local_rc=$?
 		if [[ ${local_rc} -eq 0 ]]; then
+			COMMIT_RESOLUTION_RESULT="${sha}"
 			echo "${sha}"
 			return 0
 		fi
@@ -1355,6 +1401,7 @@ verify_commit_object() {
 	local_rc=0
 	verify_local_commit_exact "${sha}" || local_rc=$?
 	if [[ ${local_rc} -eq 0 ]]; then
+		COMMIT_RESOLUTION_RESULT="${sha}"
 		echo "${sha}"
 		return 0
 	fi
@@ -1372,6 +1419,7 @@ verify_commit_object() {
 	local_rc=0
 	verify_local_commit_exact "${sha}" || local_rc=$?
 	if [[ ${local_rc} -eq 0 ]]; then
+		COMMIT_RESOLUTION_RESULT="${sha}"
 		echo "${sha}"
 		return 0
 	fi
@@ -2366,6 +2414,11 @@ release_lock() {
 			stored_token=$(sed -n 's/^token=//p' "${LOCK_FILE}/owner" 2>/dev/null | head -1)
 		fi
 		if [[ "${stored_token}" == "${LOCK_TOKEN}" && -n "${LOCK_TOKEN}" ]]; then
+			if [[ -e "${LOCK_FILE}/.network-operation-active" ||
+				-e "${LOCK_FILE}/.network-termination-unconfirmed" ]]; then
+				warn "Network operation termination is uncertain; preserving runtime lock at ${LOCK_FILE}. Inspect Git processes before manual recovery."
+				return 1
+			fi
 			rm -rf "${LOCK_FILE}"
 			LOCK_ACQUIRED=false
 			info "Lock released"
@@ -2377,12 +2430,8 @@ release_lock() {
 
 cleanup() {
 	local exit_code=$?
-	if [[ "${PRESERVE_RUNTIME_LOCK:-false}" == "true" ]] ||
-		[[ -n "${LOCK_FILE:-}" && -e "${LOCK_FILE}/.network-termination-unconfirmed" ]]; then
-		warn "Network process termination was not confirmed; preserving runtime lock at ${LOCK_FILE}."
-	else
-		release_lock
-	fi
+	trap - EXIT INT TERM HUP
+	release_lock || true
 	if [[ -n "${RELEASE_BACKUP_DIR:-}" && -d "${RELEASE_BACKUP_DIR}" && -n "${RELEASES_DIR:-}" && -n "${BUILD_ID:-}" ]]; then
 		# If publication failed and backup exists, attempt restore
 		local target_dir="${RELEASES_DIR}/${BUILD_ID}"
@@ -2398,7 +2447,27 @@ cleanup() {
 	exit ${exit_code}
 }
 
-trap cleanup EXIT INT TERM HUP
+handle_signal() {
+	local signal="$1"
+	local exit_code
+	case "${signal}" in
+	INT) exit_code=130 ;;
+	TERM) exit_code=143 ;;
+	HUP) exit_code=129 ;;
+	*) exit_code=1 ;;
+	esac
+	trap - INT TERM HUP
+	if [[ -n "${LOCK_FILE:-}" && -e "${LOCK_FILE}/.network-operation-active" ]]; then
+		: >"${LOCK_FILE}/.network-termination-unconfirmed"
+		warn "Interrupted during Git network operation; preserving runtime lock at ${LOCK_FILE}. Inspect Git processes before manual recovery."
+	fi
+	exit "${exit_code}"
+}
+
+trap cleanup EXIT
+trap 'handle_signal INT' INT
+trap 'handle_signal TERM' TERM
+trap 'handle_signal HUP' HUP
 
 # ============================================================================
 # Dry run summary
@@ -2571,9 +2640,8 @@ ENVIRONMENT VARIABLES:
     LLAMA_CUDA_ARCH             Override detected CUDA architecture (e.g., 86)
     LLAMA_RELEASE_PROVIDER      Release provider for --latest: git (default) or github
     GIT_TIMEOUT                 Git network command timeout in seconds (default: 60)
-    GIT_KILL_AFTER              Seconds before SIGKILL escalation (default: 5)
     GIT_RETRY                   Maximum transient network attempts (default: 3)
-    GIT_RETRY_DELAY             Initial retry delay in seconds (default: 1)
+    GIT_RETRY_DELAY             Fixed retry delay in seconds (default: 1)
 
 EXAMPLES:
     ${SCRIPT_NAME} --latest --backend auto
