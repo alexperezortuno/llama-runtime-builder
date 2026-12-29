@@ -1587,11 +1587,11 @@ This table preserves agent-authored historical assignments without claiming they
 
 | ID | Current status | Limitation |
 |---|---|---|
-| DEF-003 | OPEN | Historical ELF and CMake evidence now confirm CMake build-RPATH padding is published directly; D.1.B implementation remains unauthorized |
+| DEF-003 | OPEN | D.1.B adds static ELF validation and selected CUDA runtime RUNPATH; physical CUDA compatibility validation remains HUMAN_VALIDATION_PENDING |
 | DEF-012 | OPEN | Upstream UI assets remain unpinned; D.2 is not started and requires separate operator approval |
 | DEF-013 | OPEN | Supervision contract has explicit descendant and platform limits; operator acceptance and physical macOS ARM64 validation remain pending |
 
-LRB-001 remains IN PROGRESS. FIX.5.V remains pending. R1.6 acceptance does not close these defects or authorize D.1.B or D.2.
+LRB-001 remains IN PROGRESS. FIX.5.V remains pending. D.1.B is implemented under explicit approval; D.2 remains unauthorized.
 
 ## Current Addendum — FIX.5.D.1.A RUNPATH Investigation
 
@@ -1602,4 +1602,18 @@ Added: 2026-12-28. Documentation-only. R1.6 operator acceptance recorded.
 - The former `CMAKE_SKIP_RPATH=ON` proposal is rejected as the default. It removes explicit CUDA toolkit lookup and can make runtime selection depend on loader configuration or `LD_LIBRARY_PATH`.
 - FIX.5.D is split into D.1.A investigation, D.1.B separately approved implementation, and D.2 separately approved UI asset work.
 - D.1.A findings, fixture evidence, alternatives, and the proposed validation contract are recorded in `LRB-001.FIX.5.D.1.A-runpath-investigation.md`.
-- No implementation is authorized. DEF-012 and DEF-013 remain OPEN and were not investigated or resolved by D.1.A.
+- Approved D.1.B implementation adds Linux static ELF inspection and selected CUDA runtime directories. Physical CUDA validation remains pending; DEF-003 stays OPEN.
+- DEF-012 and DEF-013 remain OPEN. D.2 and FIX.5.V were not started.
+
+## Current Addendum — FIX.5.D.1.B Implementation and Verification
+
+Updated: 2026-12-28. Approved D.1.B and D.1.B.FIX.2 implementation and automated verification.
+
+- CUDA runtime discovery now uses a generated minimal CMake project with `LANGUAGES NONE` and `FindCUDAToolkit`; it does not configure upstream or download sources.
+- Effective `CUDACXX` determines explicit `CUDAToolkit_ROOT` for discovery and final configuration. Compiler, toolkit, CUDA headers, imported targets, shared-library SONAME/version, final cache, and ELF RUNPATH are checked.
+- **CUDA compiler identity verification (FIX.2)**: The builder now reads compiler identity from CMake-generated `${build_dir}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake` rather than requiring `CMAKE_CUDA_COMPILER_VERSION` in `CMakeCache.txt`. Both `toolchain_matches_cmake_cache()` and `verify_toolchain_match()` use the shared `verify_cuda_cmake_identity()` function to validate cache properties and generated identity consistently.
+- Shared runtime paths affect build identity and metadata. Static archives are excluded; driver stubs and ambiguous or mismatched results fail closed.
+- Failure and interruption cleanup remove only the invocation-owned discovery directory. Dry-run skips discovery and reports provisional identity.
+- GNU `readelf` remains the only newly approved mandatory dependency. macOS does not require it.
+- Validation: 321/321 Bats tests passed (300 original + 21 new FIX.2 scenarios). Bash syntax, ShellCheck, shfmt, and strict MkDocs passed.
+- Physical CUDA compatibility and physical `llama.cpp` validation remain `HUMAN_VALIDATION_PENDING`. DEF-003 remains open; DEF-012 and DEF-013 remain open. No D.2 or FIX.5.V work started.
