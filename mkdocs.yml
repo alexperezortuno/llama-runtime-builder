@@ -43,6 +43,8 @@ nav:
   - Audits:
     - Defect Register: audits/LRB-001-defect-register.md
     - FIX.5.D.1.A RUNPATH Investigation: audits/LRB-001.FIX.5.D.1.A-runpath-investigation.md
+    - FIX.5.D.1.B.FIX.2 CUDA Identity Evidence: audits/LRB-001.FIX.5.D.1.B.FIX.2-cuda-compiler-identity-evidence.md
+    - FIX.5.D.1.B.FIX.2.1 Test Reliability Evidence: audits/LRB-001.FIX.5.D.1.B.FIX.2.1-test-reliability-evidence.md
 
 extra:
   version:

@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2016 # Child-shell fixtures intentionally defer variable expansion.
 
 # ============================================================================
 # LRB-001 and LRB-001.FIX automated regression suite
@@ -7,6 +8,7 @@
 setup() {
     export LRB_SCRIPT="${BATS_TEST_DIRNAME}/../llama-builder.sh"
     export TEST_RUNTIME_HOME="/tmp/lrb-test-$$"
+    export PLATFORM_OS=linux
     export GIT_ALLOW_PROTOCOL=file
     mkdir -p "${TEST_RUNTIME_HOME}"
 }
@@ -154,6 +156,45 @@ done
 exit 0
 EOF
     chmod +x "${mock_bin}/git"
+}
+
+make_readelf_mock_bin() {
+    local mock_bin="$1"
+    mkdir -p "${mock_bin}"
+    cat >"${mock_bin}/readelf" <<'EOF'
+#!/bin/sh
+case "$1" in
+    --version)
+        echo "GNU readelf (GNU Binutils) 2.40"
+        ;;
+    --help)
+        if [ "${MOCK_READELF_UNSUPPORTED:-false}" = "true" ]; then
+            echo "  -W --wide   Display wide output"
+        else
+            echo "  -W --wide   Display wide output"
+            echo "  -d --dynamic Display the dynamic section"
+        fi
+        ;;
+    --wide)
+        if [ "${MOCK_READELF_FAIL:-false}" = "true" ]; then
+            echo "mock readelf inspection failure" >&2
+            exit 1
+        fi
+        if [ -n "${MOCK_READELF_OUTPUT_FILE:-}" ]; then
+            cat "${MOCK_READELF_OUTPUT_FILE}"
+        else
+            cat <<'OUTPUT'
+Dynamic section at offset 0x0 contains 0 entries:
+  Tag        Type                         Name/Value
+OUTPUT
+        fi
+        ;;
+    *)
+        exit 2
+        ;;
+esac
+EOF
+    chmod +x "${mock_bin}/readelf"
 }
 
 # ============================================================================
@@ -914,6 +955,7 @@ EOF
         PLATFORM_ARCH=x86_64
         PLATFORM_COMPILER="GCC 13.3.0"
         SELECTED_BACKEND=cpu
+        validate_linux_elf() { return 0; }
         SELECTED_JOBS=1
         RESOLVED_COMMIT=d05926e610eaa78888e7ef07e34e8c2d3faa8a6c
         RESOLVED_TAG=b100
@@ -1018,6 +1060,7 @@ EOF
         PLATFORM_ARCH=x86_64
         PLATFORM_COMPILER="GCC 13.3.0"
         SELECTED_BACKEND=cpu
+        validate_linux_elf() { return 0; }
         SELECTED_JOBS=1
         RESOLVED_COMMIT=d05926e610eaa78888e7ef07e34e8c2d3faa8a6c
         RESOLVED_TAG=b100
@@ -1167,7 +1210,7 @@ EOF
         show_info
     '
     [ "$status" -ne 0 ]
-    [[ "$output" =~ "CUDA Toolkit (nvcc) is missing" ]]
+    [[ "$output" == *"CUDA Toolkit (nvcc) is missing"* ]]
 }
 
 @test "cuda: unknown GPU does not silently default to 86" {
@@ -1463,7 +1506,7 @@ EOF
         echo "$res"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "${mock_bin}/gcc|13.3.0" ]]
+    [[ "$output" == *"${mock_bin}/gcc|13.3.0"* ]]
 }
 
 @test "fix2-02: CC override respects environment variable and detects version" {
@@ -1481,7 +1524,7 @@ EOF
         echo "$res"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "${mock_bin}/my-gcc-12|12.4.0" ]]
+    [[ "$output" == *"${mock_bin}/my-gcc-12|12.4.0"* ]]
 }
 
 @test "fix2-03: CXX override respects environment variable and detects version" {
@@ -1499,7 +1542,7 @@ EOF
         echo "$res"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "${mock_bin}/my-g++-12|12.4.0" ]]
+    [[ "$output" == *"${mock_bin}/my-g++-12|12.4.0"* ]]
 }
 
 @test "fix2-04: CUDAHOSTCXX override respects environment variable" {
@@ -1517,7 +1560,7 @@ EOF
         echo "$res"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "${mock_bin}/host-g++|12.4.0" ]]
+    [[ "$output" == *"${mock_bin}/host-g++|12.4.0"* ]]
 }
 
 @test "fix2-05: CUDACXX override respects environment variable and parses cuda version" {
@@ -1535,7 +1578,7 @@ EOF
         echo "$res"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "${mock_bin}/my-nvcc|12.0.140" ]]
+    [[ "$output" == *"${mock_bin}/my-nvcc|12.0.140"* ]]
 }
 
 @test "fix2-06: invalid compiler executable fails clearly" {
@@ -1667,7 +1710,7 @@ EOF
     '
     [ "$status" -eq 0 ]
     [[ "$output" =~ "/usr/bin/gcc-12" ]]
-    [[ "$output" =~ "12.0.140" ]]
+    [[ "$output" == *"12.0.140"* ]]
 }
 
 @test "fix2-12: dry-run with toolchain overrides remains non-mutating" {
@@ -1777,6 +1820,7 @@ if [ "$1" = "-dumpfullversion" ]; then echo "13.3.0"; else echo "gcc 13.3.0"; fi
 EOF
         cp "${mock_bin}/gcc" "${mock_bin}/g++"
         chmod +x "${mock_bin}/uname" "${mock_bin}/gcc" "${mock_bin}/g++"
+        make_readelf_mock_bin "${mock_bin}"
     fi
 }
 
@@ -1826,6 +1870,7 @@ EOF
 
 @test "fix3-04: Linux CUDA dry-run respects valid explicit compiler overrides" {
     local mock_bin="${TEST_RUNTIME_HOME}/mock_bin"
+    local toolkit_bin="${mock_bin}/toolkit/bin"
     make_fix3_mock_bin "${mock_bin}" "Linux"
     cat > "${mock_bin}/my-gcc" <<'EOF'
 #!/bin/sh
@@ -1844,6 +1889,8 @@ EOF
 echo "Cuda compilation tools, release 12.0, V12.0.140"
 EOF
     chmod +x "${mock_bin}/my-gcc" "${mock_bin}/my-g++" "${mock_bin}/host-g++" "${mock_bin}/my-nvcc"
+    mkdir -p "${toolkit_bin}"
+    mv "${mock_bin}/my-nvcc" "${toolkit_bin}/nvcc"
     run env PATH="${mock_bin}:${PATH}" bash -c '
         source "$LRB_SCRIPT"
         nvidia-smi() {
@@ -1862,15 +1909,15 @@ EOF
         }
         export CC="'"${mock_bin}/my-gcc"'"
         export CXX="'"${mock_bin}/my-g++"'"
-        export CUDACXX="'"${mock_bin}/my-nvcc"'"
+        export CUDACXX="'"${toolkit_bin}/nvcc"'"
         export CUDAHOSTCXX="'"${mock_bin}/host-g++"'"
         main --latest --backend cuda --jobs 2 --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Effective CC: ${mock_bin}/my-gcc (12.4.0)" ]]
-    [[ "$output" =~ "Effective CXX: ${mock_bin}/my-g++ (12.4.0)" ]]
-    [[ "$output" =~ "Effective CUDACXX: ${mock_bin}/my-nvcc (12.0.140)" ]]
-    [[ "$output" =~ "Effective CUDAHOSTCXX: ${mock_bin}/host-g++ (12.4.0)" ]]
+    [[ "$output" == *"Effective CC: ${mock_bin}/my-gcc (12.4.0)"* ]]
+    [[ "$output" == *"Effective CXX: ${mock_bin}/my-g++ (12.4.0)"* ]]
+    [[ "$output" == *"Effective CUDACXX: ${toolkit_bin}/nvcc (12.0.140)"* ]]
+    [[ "$output" == *"Effective CUDAHOSTCXX: ${mock_bin}/host-g++ (12.4.0)"* ]]
     [[ "$output" =~ "CMAKE_CUDA_ARCHITECTURES=86" ]]
 }
 
@@ -1890,7 +1937,7 @@ EOF
         main --latest --backend cuda --output "'"${TEST_RUNTIME_HOME}/runtime"'" --dry-run
     '
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "CUDA backend requested but nvcc (CUDA Toolkit) is missing" ]]
+    [[ "$output" == *"CUDA backend requested but nvcc (CUDA Toolkit) is missing"* ]]
 }
 
 @test "fix3-06: auto backend selection on Apple Silicon chooses metal" {
@@ -2022,11 +2069,31 @@ make_cmake_cache() {
 
 @test "fix4-03: CUDA cache with C, C++, CUDA and CUDA host compiler entries succeeds" {
     local cache_file="${TEST_RUNTIME_HOME}/CMakeCache.txt"
+    local cmake_version identity_file
+    cmake_version=$(cmake --version | head -n 1 | awk '{print $3}')
+    identity_file="${TEST_RUNTIME_HOME}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake"
+    mkdir -p "${TEST_RUNTIME_HOME}/CMakeFiles/${cmake_version}"
+    cat >"${identity_file}" <<'EOF'
+set(CMAKE_CUDA_COMPILER "/usr/bin/nvcc")
+set(CMAKE_CUDA_HOST_COMPILER "/usr/bin/g++")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "12.0.140")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "/usr")
+EOF
     make_cmake_cache "${cache_file}" \
         "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
         "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
         "CMAKE_CUDA_COMPILER:FILEPATH=/usr/bin/nvcc" \
         "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER_VERSION:STRING=12.0.140" \
+        "CUDAToolkit_ROOT:PATH=/usr" \
+        "CUDAToolkit_NVCC_EXECUTABLE:FILEPATH=/usr/bin/nvcc" \
+        "CUDA_cudart_LIBRARY:FILEPATH=/tmp/cuda/lib/libcudart.so" \
+        "CUDA_cublas_LIBRARY:FILEPATH=/tmp/cuda/lib/libcublas.so" \
+        "CUDA_cublasLt_LIBRARY:FILEPATH=/tmp/cuda/lib/libcublasLt.so" \
+        "CMAKE_INSTALL_RPATH:STRING=/tmp/cuda/lib" \
+        "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON" \
+        "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF" \
         "GGML_CUDA:BOOL=ON"
 
     run bash -c '
@@ -2035,7 +2102,13 @@ make_cmake_cache() {
         EFFECTIVE_CC_PATH="/usr/bin/gcc"
         EFFECTIVE_CXX_PATH="/usr/bin/g++"
         EFFECTIVE_CUDACXX_PATH="/usr/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
         EFFECTIVE_CUDAHOSTCXX_PATH="/usr/bin/g++"
+        CUDA_TOOLKIT_ROOT=/usr
+        CUDA_RUNTIME_DIRECTORIES=(/tmp/cuda/lib)
+        CUDA_LIBRARY_NAMES=(cudart cublas cublasLt)
+        CUDA_LIBRARY_PATHS=(/tmp/cuda/lib/libcudart.so /tmp/cuda/lib/libcublas.so /tmp/cuda/lib/libcublasLt.so)
+        CUDA_LIBRARY_CLASSIFICATIONS=(SHARED SHARED SHARED)
         toolchain_matches_cmake_cache "'"${TEST_RUNTIME_HOME}"'"
     '
     [ "$status" -eq 0 ]
@@ -2057,7 +2130,7 @@ make_cmake_cache() {
         verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "CMake toolchain verification passed (backend=metal)" ]]
+    [[ "$output" == *"CMake toolchain verification passed (backend=metal)"* ]]
 }
 
 @test "fix4-05: CPU verification without CUDA properties under set -euo pipefail succeeds" {
@@ -2076,7 +2149,7 @@ make_cmake_cache() {
         verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
     '
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "CMake toolchain verification passed (backend=cpu)" ]]
+    [[ "$output" == *"CMake toolchain verification passed (backend=cpu)"* ]]
 }
 
 @test "fix4-06: missing required C compiler property fails with diagnostic" {
@@ -2112,9 +2185,9 @@ make_cmake_cache() {
         verify_toolchain_match "'"${TEST_RUNTIME_HOME}"'"
     '
     [ "$status" -ne 0 ]
-    [[ "$output" =~ "CMake C++ compiler property missing from cache" ]]
+    [[ "$output" == *"CMake C++ compiler property missing from cache"* ]]
     [[ "$output" =~ "backend=metal" ]]
-    [[ "$output" =~ "/usr/bin/clang++" ]]
+    [[ "$output" == *"/usr/bin/clang++"* ]]
 }
 
 @test "fix4-08: missing required CUDA compiler property fails with diagnostic" {
@@ -2158,7 +2231,7 @@ make_cmake_cache() {
     '
     [ "$status" -ne 0 ]
     [[ "$output" =~ "CMake CUDA host compiler property missing from cache" ]]
-    [[ "$output" =~ "/usr/bin/g++" ]]
+    [[ "$output" == *"/usr/bin/g++"* ]]
 }
 
 @test "fix4-10: C and C++ compiler mismatches are rejected" {
@@ -2177,7 +2250,7 @@ make_cmake_cache() {
     '
     [ "$status" -ne 0 ]
     [[ "$output" =~ "CMake C compiler mismatch" ]]
-    [[ "$output" =~ "CMake C++ compiler mismatch" ]]
+    [[ "$output" == *"CMake C++ compiler mismatch"* ]]
     [[ "$output" =~ "backend=metal" ]]
 }
 
@@ -2322,13 +2395,14 @@ EOF
     '
     [ "$status" -eq 0 ]
     [[ "$output" =~ "MOCK BUILD EXECUTED" ]]
-    [[ "$output" =~ "CMake toolchain verification passed (backend=metal)" ]]
+    [[ "$output" == *"CMake toolchain verification passed (backend=metal)"* ]]
     [ -d "${TEST_RUNTIME_HOME}/releases/test-build" ]
     [ -f "${TEST_RUNTIME_HOME}/releases/test-build/llama-server" ]
 }
 
 # Test that mocked CPU build reaches cmake --build invocation
 @test "fix4-17: mocked CPU build reaches cmake --build invocation" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux ELF fixture"
     run bash -c '
         source "$LRB_SCRIPT"
         RUNTIME_HOME="$TEST_RUNTIME_HOME"
@@ -2364,13 +2438,15 @@ EOF
             if [ "$1" = "--build" ]; then
                 echo "MOCK BUILD EXECUTED"
                 mkdir -p "$2/bin"
-                cat > "$2/bin/llama-server" <<EOF
-#!/bin/sh
-if [ "\$1" = "--version" ]; then echo "llama-server test"; exit 0; fi
-if [ "\$1" = "--help" ]; then echo "usage"; exit 0; fi
-exit 0
+                cc -x c -o "$2/bin/llama-server" - <<EOF
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) { puts("llama-server test"); return 0; }
+    if (argc > 1 && strcmp(argv[1], "--help") == 0) { puts("usage"); return 0; }
+    return 0;
+}
 EOF
-                chmod +x "$2/bin/llama-server"
                 return 0
             fi
             return 1
@@ -2380,7 +2456,7 @@ EOF
     '
     [ "$status" -eq 0 ]
     [[ "$output" =~ "MOCK BUILD EXECUTED" ]]
-    [[ "$output" =~ "CMake toolchain verification passed (backend=cpu)" ]]
+    [[ "$output" == *"CMake toolchain verification passed (backend=cpu)"* ]]
     [ -d "${TEST_RUNTIME_HOME}/releases/test-build-cpu" ]
 }
 
@@ -2476,19 +2552,36 @@ FIX5B_FINGERPRINT="abc12345"
 
 make_fix5b_binary() {
     local binary="$1"
-    cat > "${binary}" <<'EOF'
-#!/bin/sh
-if [ "$1" = "--version" ]; then
-    echo "llama-server test-version"
-    exit 0
-fi
-if [ "$1" = "--help" ]; then
-    echo "usage: llama-server"
-    exit 0
-fi
-exit 0
+    cc -x c -o "${binary}" - <<'EOF'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+        puts("llama-server test-version");
+    } else if (argc > 1 && strcmp(argv[1], "--help") == 0) {
+        puts("usage: llama-server");
+    }
+    return 0;
+}
 EOF
-    chmod +x "${binary}"
+}
+
+make_cuda_toolkit_fixture() {
+    local root="$1"
+    local name
+    mkdir -p "${root}/bin" "${root}/include" "${root}/lib64"
+    cat >"${root}/bin/nvcc" <<'EOF'
+#!/bin/sh
+echo "Cuda compilation tools, release 12.0, V12.0.140"
+EOF
+    chmod +x "${root}/bin/nvcc"
+    : >"${root}/include/cuda_runtime.h"
+    printf '#define CUDA_VERSION 12000\n' >"${root}/include/cuda.h"
+    for name in cudart cublas cublasLt; do
+        printf 'int lrb_cuda_fixture(void) { return 1; }\n' >"${root}/${name}.c"
+        cc -shared -fPIC -Wl,-soname,"lib${name}.so.12" \
+            -o "${root}/lib64/lib${name}.so" "${root}/${name}.c"
+    done
 }
 
 write_fix5b_metadata() {
@@ -2888,6 +2981,7 @@ EOF
         touch "$5"
     ' _ "${runtime}" "${ready_a}" "${release_a}" "${mutation}" "${done_a}" &
     local pid_a=$!
+    # shellcheck disable=SC2030 # Bats test and teardown share the same subshell
     FIX5B_BG_PIDS="${pid_a}"
 
     local i=0
@@ -3568,6 +3662,7 @@ EOF
         PLATFORM_ARCH=x86_64
         PLATFORM_COMPILER="GCC 13.3.0"
         SELECTED_BACKEND=cpu
+        validate_linux_elf() { return 0; }
         RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
         RESOLVED_TAG=b100
         REQUESTED_REFERENCE=latest
@@ -4524,8 +4619,10 @@ EOF
     [ -f "$queries" ]
     grep -q "refs/tags/demo" "$queries"
     grep -Fq "refs/tags/demo^{}" "$queries"
-    ! grep -q "refs/heads/" "$queries"
-    ! grep -q "refs/tags/refs/tags" "$queries"
+    run grep -q "refs/heads/" "$queries"
+    [ "$status" -eq 1 ]
+    run grep -q "refs/tags/refs/tags" "$queries"
+    [ "$status" -eq 1 ]
 }
 
 @test "fix5c-r13-14: qualified branch queries only branch namespace" {
@@ -4553,8 +4650,10 @@ EOF
     [ "$status" -eq 0 ]
     [ -f "$queries" ]
     grep -q "refs/heads/main" "$queries"
-    ! grep -q "refs/tags/" "$queries"
-    ! grep -q "refs/heads/refs/heads" "$queries"
+    run grep -q "refs/tags/" "$queries"
+    [ "$status" -eq 1 ]
+    run grep -q "refs/heads/refs/heads" "$queries"
+    [ "$status" -eq 1 ]
 }
 
 @test "fix5c-r13-15: malformed qualified reference rejected without network query" {
@@ -4705,7 +4804,8 @@ EOF
     [[ "$output" =~ "No substitute commit" ]]
     [ "$(wc -l < "$attempt_log")" -eq 1 ]
     grep -q "$refused_sha" "$attempt_log"
-    ! grep -q "refs/" "$attempt_log"
+    run grep -q "refs/" "$attempt_log"
+    [ "$status" -eq 1 ]
 }
 
 @test "fix5c-r13-20: fetched object identity mismatch rejected" {
@@ -4869,7 +4969,7 @@ EOF
         exit 0
     ' _ "$repo" "$local_sha" "$missing_sha" "$marker_dir"
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Verified full commit SHA ${local_sha}" ]]
+    [[ "$output" == *"Verified full commit SHA ${local_sha}"* ]]
     [[ "$output" =~ "advertised by remote refs but not locally verified" ]]
     [ ! -e "${marker_dir}/prepare" ]
     [ ! -e "${marker_dir}/fetch" ]
@@ -4948,11 +5048,14 @@ make_no_curl_dep_bin() {
         printf '#!/bin/sh\nexit 0\n' > "${mock_bin}/${tool}"
         chmod +x "${mock_bin}/${tool}"
     done
-    for tool in mkdir touch date cat; do
+    for tool in mkdir touch date cat head awk; do
         real_path=$(command -v "${tool}")
         printf '#!/bin/sh\nexec "%s" "$@"\n' "${real_path}" > "${mock_bin}/${tool}"
         chmod +x "${mock_bin}/${tool}"
     done
+    real_path=$(command -v readelf)
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "${real_path}" > "${mock_bin}/readelf"
+    chmod +x "${mock_bin}/readelf"
 }
 
 # Deterministic platform state so R1.4 tests isolate dependency validation.
@@ -5583,6 +5686,7 @@ EOF
     [ ! -d "${runtime}" ]
 }
 
+# shellcheck disable=SC2030 # Bats run sets status/output in the test subshell
 @test "fix5c-r14fix-10: explicit reference named nightly reaches reference resolution during dry-run" {
     local stub="${TEST_RUNTIME_HOME}/stub10.sh"
     local git_stub="${TEST_RUNTIME_HOME}/git10.sh"
@@ -5689,6 +5793,7 @@ r15_signal_locked_operation() {
         kill -s "${signal}" "${supervisor_pid}"
     ) &
     controller_pid=$!
+    # shellcheck disable=SC2031 # helper shares the Bats test subshell
     FIX5B_BG_PIDS="${FIX5B_BG_PIDS:-} ${controller_pid}"
 
     run env PATH="${mock_bin}:/usr/bin:/bin" R15_PID_FILE="${pid_file}" \
@@ -5700,8 +5805,10 @@ r15_signal_locked_operation() {
             acquire_lock
             run_git_network "signal fixture" clone https://example.invalid/repo.git
         '
+    # shellcheck disable=SC2031 # helper shares the Bats test subshell
     exit_status=$status
     wait "${controller_pid}" 2>/dev/null || true
+    # shellcheck disable=SC2031 # helper shares the Bats test subshell
     printf '%s\n' "${output}" >"${process_file}"
     [[ -s "${pid_file}" ]] || return 1
     [[ -e "${lock_dir}/.network-operation-active" ]] || return 1
@@ -6144,7 +6251,9 @@ EOF
     [ "$status" -eq 125 ]
     [ -e "${uncertain}" ]
     r15_pid_is_gone "$(cat "${script_pid}")"
-    ! sed -n '/^run_with_timeout()/,/^}/p' "${LRB_SCRIPT}" | grep -Eq 'kill.*-(TERM|KILL)'
+    run sed -n '/^run_with_timeout()/,/^}/p' "${LRB_SCRIPT}"
+    run grep -Eq 'kill.*-(TERM|KILL)' <<<"${output}"
+    [ "$status" -eq 1 ]
 }
 
 @test "fix5c-r15-35: supervisor failure with transient stderr does not retry" {
@@ -6254,7 +6363,8 @@ EOF
     [ "$status" -eq 1 ]
     grep -q -- '--kill-after=5s 7s' "${timeout_log}"
     grep -q -- "fetch --no-tags origin ${sha}" "${git_log}"
-    ! grep -q 'refs/' "${git_log}"
+    run grep -q 'refs/' "${git_log}"
+    [ "$status" -eq 1 ]
 }
 
 @test "fix5c-r15-40: transient retries use fixed GIT_RETRY_DELAY" {
@@ -6266,7 +6376,7 @@ EOF
     [ "$status" -eq 0 ]
     [ "$(cat "${count_file}")" -eq 3 ]
     [ "$(grep -c 'Retrying in 1s\.' <<<"${output}")" -eq 2 ]
-    [[ ! "${output}" =~ "Retrying in 2s." ]]
+    [[ "${output}" != *"Retrying in 2s."* ]]
 }
 
 @test "fix5c-r15-41: leading-zero decimal configuration is normalized" {
@@ -6290,4 +6400,1521 @@ EOF
         --release-provider git --backend cpu --output "${runtime}"
     [ "$status" -eq 0 ]
     [ ! -e "${runtime}" ]
+}
+
+@test "fix5d1b-01: Linux CPU dependency validation accepts GNU readelf" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-cpu"
+    make_readelf_mock_bin "${mock_bin}"
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        have_cmd() { return 0; }
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cpu
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        validate_dependencies
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "GNU Binutils readelf:" ]]
+}
+
+@test "fix5d1b-02: Linux CUDA dependency validation accepts GNU readelf" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-cuda"
+    make_readelf_mock_bin "${mock_bin}"
+    run env PATH="${mock_bin}:/usr/bin:/bin" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        have_cmd() { return 0; }
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        EFFECTIVE_CUDACXX_PATH=/opt/cuda/bin/nvcc
+        validate_dependencies
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "GNU Binutils readelf:" ]]
+}
+
+@test "fix5d1b-03: Linux rejects readelf without dynamic-section support" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-unsupported"
+    make_readelf_mock_bin "${mock_bin}"
+    run env PATH="${mock_bin}:/usr/bin:/bin" MOCK_READELF_UNSUPPORTED=true \
+        bash -c 'source "$LRB_SCRIPT"; trap - EXIT INT TERM HUP; PLATFORM_OS=linux; resolve_readelf'
+    [ "$status" -eq 1 ]
+    [[ "${output}" =~ "lacks required --wide or --dynamic support" ]]
+}
+
+@test "fix5d1b-04: Linux dependency check reports missing readelf" {
+    local mock_bin="${TEST_RUNTIME_HOME}/no-readelf"
+    local runtime="${TEST_RUNTIME_HOME}/missing-readelf-runtime"
+    mkdir -p "${mock_bin}"
+    ln -s "$(command -v date)" "${mock_bin}/date"
+    run env PATH="${mock_bin}" /bin/bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=1
+            PLATFORM_COMPILER=GCC
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+        }
+        have_cmd() { return 0; }
+        main --check --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 1 ]
+    [[ "${output}" =~ "GNU Binutils readelf" ]]
+    [ ! -e "${runtime}" ]
+}
+
+@test "fix5d1b-05: macOS dependency validation does not require readelf" {
+    local mock_bin="${TEST_RUNTIME_HOME}/macos-no-readelf"
+    mkdir -p "${mock_bin}"
+    ln -s "$(command -v date)" "${mock_bin}/date"
+    run env PATH="${mock_bin}" /bin/bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        have_cmd() { return 0; }
+        PLATFORM_OS=macos
+        SELECTED_BACKEND=cpu
+        EFFECTIVE_CC_PATH=/usr/bin/clang
+        validate_dependencies
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "not required for macOS Mach-O builds" ]]
+}
+
+@test "fix5d1b-06: help and info remain available without readelf" {
+    local mock_bin="${TEST_RUNTIME_HOME}/help-info-no-readelf"
+    mkdir -p "${mock_bin}"
+    ln -s "$(command -v cat)" "${mock_bin}/cat"
+    ln -s "$(command -v date)" "${mock_bin}/date"
+    run env PATH="${mock_bin}" /bin/bash "${LRB_SCRIPT}" --help
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "USAGE:" ]]
+
+    run env PATH="${mock_bin}" /bin/bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=1
+            PLATFORM_COMPILER=GCC
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+        }
+        have_cmd() { return 0; }
+        main --info --backend cpu --output "'"${TEST_RUNTIME_HOME}/info-runtime"'"
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "GNU Binutils readelf" ]]
+}
+
+@test "fix5d1b-07: Linux dry-run reports missing readelf without runtime state" {
+    local mock_bin="${TEST_RUNTIME_HOME}/dry-run-no-readelf"
+    local runtime="${TEST_RUNTIME_HOME}/dry-run-no-readelf-runtime"
+    mkdir -p "${mock_bin}"
+    ln -s "$(command -v date)" "${mock_bin}/date"
+    run env PATH="${mock_bin}" /bin/bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        detect_platform() {
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            PLATFORM_CPU_COUNT=1
+            PLATFORM_COMPILER=GCC
+            PLATFORM_CUDA_AVAILABLE=false
+            PLATFORM_CUDA_VERSION=""
+            PLATFORM_NVIDIA_GPU=false
+            PLATFORM_METAL_AVAILABLE=false
+            DEFAULT_BACKEND=cpu
+            EFFECTIVE_CC_PATH=/usr/bin/gcc
+            EFFECTIVE_CXX_PATH=/usr/bin/g++
+        }
+        main --dry-run --ref b100 --backend cpu --output "'"${runtime}"'"
+    '
+    [ "$status" -eq 1 ]
+    [[ "${output}" =~ "GNU Binutils readelf" ]]
+    [ ! -e "${runtime}" ]
+}
+
+@test "fix5d1b-08: ELF inspection distinguishes no paths from command failure" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-inspection"
+    local elf_output="${TEST_RUNTIME_HOME}/readelf-output"
+    make_readelf_mock_bin "${mock_bin}"
+    run env PATH="${mock_bin}:/usr/bin:/bin" TEST_ELF_OUTPUT="${elf_output}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cpu
+        READELF_PATH="'"${mock_bin}"'/readelf"
+        validate_linux_elf "$BASH"
+        [ "$ELF_INSPECTION_STATUS" = inspected-no-dynamic-paths ]
+        cat >"$TEST_ELF_OUTPUT" <<EOF
+Dynamic section at offset 0x0 contains 1 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000000f (RPATH)              Library rpath: [/usr/lib]
+EOF
+        export MOCK_READELF_OUTPUT_FILE="$TEST_ELF_OUTPUT"
+        validate_linux_elf "$BASH"
+        [ "${ELF_DYNAMIC_TAGS[0]}" = RPATH ]
+        MOCK_READELF_FAIL=true
+        export MOCK_READELF_FAIL
+        if validate_linux_elf "$BASH"; then exit 1; fi
+        unset MOCK_READELF_FAIL
+        printf "malformed output\\n" >"$TEST_ELF_OUTPUT"
+        if validate_linux_elf "$BASH"; then exit 1; fi
+        cat >"$TEST_ELF_OUTPUT" <<EOF
+Dynamic section at offset 0x0 contains 2 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000000f (RPATH)              Library rpath: [/usr/lib]
+ 0x000000000000001d (RUNPATH)            Library runpath: [/usr/lib]
+EOF
+        if validate_linux_elf "$BASH"; then exit 1; fi
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "Ambiguous DT_RPATH/DT_RUNPATH" ]]
+}
+
+@test "fix5d1b-09: unsafe existing ELF is rejected before smoke execution" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-existing"
+    local binary="${TEST_RUNTIME_HOME}/unsafe-existing"
+    local metadata="${TEST_RUNTIME_HOME}/metadata.json"
+    local elf_output="${TEST_RUNTIME_HOME}/unsafe-existing.readelf"
+    make_readelf_mock_bin "${mock_bin}"
+    cat >"${binary}" <<EOF
+#!/bin/sh
+touch "${TEST_RUNTIME_HOME}/executed"
+EOF
+    chmod +x "${binary}"
+    cat >"${elf_output}" <<'EOF'
+Dynamic section at offset 0x0 contains 1 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000001d (RUNPATH)            Library runpath: [/tmp/unsafe]
+EOF
+    run env PATH="${mock_bin}:/usr/bin:/bin" MOCK_READELF_OUTPUT_FILE="${elf_output}" \
+        TEST_BINARY="${binary}" TEST_METADATA="${metadata}" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            SELECTED_BACKEND=cpu
+            BUILD_FINGERPRINT=test-fingerprint
+            RESOLVED_COMMIT=test-commit
+            READELF_PATH="$(command -v readelf)"
+            hash=$(sha256_file "$TEST_BINARY")
+            jq -n --arg hash "$hash" \
+                --arg commit "$RESOLVED_COMMIT" \
+                --arg fingerprint "$BUILD_FINGERPRINT" \
+                "{schema_version:1,validation_status:\"BUILD_VERIFIED\",resolved_commit_sha:\$commit,build_configuration_fingerprint:\$fingerprint,binary_sha256:\$hash}" \
+                >"$TEST_METADATA"
+            if validate_existing_artifact release "$TEST_RUNTIME_HOME" \
+                "$TEST_BINARY" "$TEST_METADATA"; then
+                exit 1
+            fi
+        '
+    [ "$status" -eq 0 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/executed" ]
+    [[ "${output}" =~ "ELF validation failed" ]]
+}
+
+@test "fix5d1b-10: unsafe new ELF is rejected before execution or publication" {
+    local mock_bin="${TEST_RUNTIME_HOME}/readelf-new"
+    local build_dir="${TEST_RUNTIME_HOME}/unsafe-build"
+    local elf_output="${TEST_RUNTIME_HOME}/unsafe-new.readelf"
+    local runtime="${TEST_RUNTIME_HOME}/release-root"
+    make_readelf_mock_bin "${mock_bin}"
+    mkdir -p "${build_dir}/bin" "${runtime}/releases"
+    cat >"${build_dir}/bin/llama-server" <<EOF
+#!/bin/sh
+touch "${TEST_RUNTIME_HOME}/executed"
+EOF
+    chmod +x "${build_dir}/bin/llama-server"
+    cat >"${elf_output}" <<'EOF'
+Dynamic section at offset 0x0 contains 1 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000001d (RUNPATH)            Library runpath: [/tmp/unsafe]
+EOF
+    run env PATH="${mock_bin}:/usr/bin:/bin" MOCK_READELF_OUTPUT_FILE="${elf_output}" \
+        TEST_BUILD_DIR="${build_dir}" TEST_RELEASE_ROOT="${runtime}" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            SELECTED_BACKEND=cpu
+            BUILD_ID=unsafe
+            BUILDS_DIR="$TEST_RUNTIME_HOME"
+            RELEASES_DIR="$TEST_RELEASE_ROOT/releases"
+            READELF_PATH="$(command -v readelf)"
+            if stage_release "$TEST_BUILD_DIR"; then
+                exit 1
+            fi
+        '
+    [ "$status" -eq 0 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/executed" ]
+    [ ! -e "${runtime}/releases/unsafe" ]
+    [[ "${output}" =~ "Release not published" ]]
+}
+
+@test "fix5d1b-11: CUDA imported-library directories control linker RUNPATH and build identity" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux ELF fixture"
+    local root="${TEST_RUNTIME_HOME}/cuda-rpath-fixture"
+    local toolkit="${root}/toolkit"
+    make_cuda_toolkit_fixture "${toolkit}"
+    mkdir -p "${root}/src" "${root}/builds"
+    cat >"${root}/src/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.17)
+project(cuda_rpath_fixture C CXX)
+find_package(CUDAToolkit REQUIRED)
+add_executable(cuda-rpath-probe main.c)
+target_link_libraries(cuda-rpath-probe PRIVATE
+    CUDA::cudart CUDA::cublas CUDA::cublasLt)
+EOF
+    printf 'int main(void) { return 0; }\n' >"${root}/src/main.c"
+    run env TEST_CMAKE_ROOT="${root}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CC_PATH="$(command -v cc)"
+        EFFECTIVE_CXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDACXX_PATH="$TEST_CMAKE_ROOT/toolkit/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDAHOSTCXX_VERSION=test
+        SOURCE_DIR="$TEST_CMAKE_ROOT/unmanaged-source"
+        BUILDS_DIR="$TEST_CMAKE_ROOT/builds"
+        READELF_PATH="$(command -v readelf)"
+        RESOLVED_COMMIT=0123456789abcdef
+        configure_build
+        prepare_cuda_runtime_directories
+        [ "${#CUDA_RUNTIME_DIRECTORIES[@]}" -eq 1 ]
+        compute_build_fingerprint >/dev/null
+        original_fingerprint="$BUILD_FINGERPRINT"
+        CUDA_RUNTIME_DIRECTORIES[0]="${CUDA_RUNTIME_DIRECTORIES[0]}-changed"
+        compute_build_fingerprint >/dev/null
+        [ "$original_fingerprint" != "$BUILD_FINGERPRINT" ]
+        CUDA_RUNTIME_DIRECTORIES[0]="${CUDA_RUNTIME_DIRECTORIES[0]%-changed}"
+        build_dir="$TEST_CMAKE_ROOT/final-build"
+        cmake -S "$TEST_CMAKE_ROOT/src" -B "$build_dir" "${BUILD_CMAKE_ARGS[@]}" >/dev/null
+        grep -q "CMAKE_CUDA_COMPILER_VERSION" "$build_dir/CMakeCache.txt"
+        grep_status=$?
+        [ "${grep_status}" -eq 1 ] || exit 1
+        cmake_version=$(cmake --version | head -n 1 | awk "{print \$3}")
+        mkdir -p "$build_dir/CMakeFiles/$cmake_version"
+        cat >"$build_dir/CMakeFiles/$cmake_version/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "$EFFECTIVE_CUDACXX_PATH")
+set(CMAKE_CUDA_HOST_COMPILER "$EFFECTIVE_CUDAHOSTCXX_PATH")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "$EFFECTIVE_CUDACXX_VERSION")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "$CUDA_TOOLKIT_ROOT")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_VERSION "$EFFECTIVE_CUDACXX_VERSION")
+EOF
+        verify_toolchain_match "$build_dir"
+        cmake --build "$build_dir" >/dev/null
+        expected="$(IFS=:; echo "${CUDA_RUNTIME_DIRECTORIES[*]}")"
+        output=$(LC_ALL=C "$READELF_PATH" --wide --dynamic "$build_dir/cuda-rpath-probe")
+        parsed=$(parse_readelf_dynamic_output "$output")
+        [ "$parsed" = "RUNPATH|$expected" ]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-12: discovery uses minimal local project without upstream or download commands" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/minimal-toolkit"
+    local project_copy="${TEST_RUNTIME_HOME}/discovery-CMakeLists.txt"
+    local invocation="${TEST_RUNTIME_HOME}/discovery-invocation.txt"
+    make_cuda_toolkit_fixture "${toolkit}"
+    run env TEST_TOOLKIT="${toolkit}" TEST_PROJECT_COPY="${project_copy}" \
+        TEST_INVOCATION="${invocation}" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            SELECTED_BACKEND=cuda
+            DRY_RUN=true
+            LLAMA_CUDA_ARCH=86
+            EFFECTIVE_CC_PATH="$(command -v cc)"
+            EFFECTIVE_CXX_PATH="$(command -v c++)"
+            EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+            EFFECTIVE_CUDACXX_VERSION=12.0.140
+            EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+            SOURCE_DIR="$TEST_RUNTIME_HOME/unmanaged-upstream"
+            BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+            READELF_PATH="$(command -v readelf)"
+            mkdir -p "$BUILDS_DIR"
+            configure_build
+            cmake() {
+                cp "$2/CMakeLists.txt" "$TEST_PROJECT_COPY"
+                printf "%s\n" "$*" >"$TEST_INVOCATION"
+                command cmake "$@"
+            }
+            prepare_cuda_runtime_directories
+        '
+    [ "$status" -eq 0 ]
+    grep -q '^project(lrb_cuda_discovery LANGUAGES NONE)$' "${project_copy}"
+    grep -q 'find_package(CUDAToolkit REQUIRED)' "${project_copy}"
+    run grep -Eq 'FetchContent|ExternalProject|file[[:space:]]*\([[:space:]]*DOWNLOAD' "${project_copy}"
+    [ "$status" -eq 1 ]
+    run grep -Fq "${TEST_RUNTIME_HOME}/unmanaged-upstream" "${invocation}"
+    [ "$status" -eq 1 ]
+    [[ "${output}" =~ "Selected CUDA runtime directories:" ]]
+}
+
+@test "fix5d1b-13: explicit CUDACXX selects its toolkit despite another installed toolkit" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit_a="${TEST_RUNTIME_HOME}/cuda-a"
+    local toolkit_b="${TEST_RUNTIME_HOME}/cuda-b"
+    make_cuda_toolkit_fixture "${toolkit_a}"
+    make_cuda_toolkit_fixture "${toolkit_b}"
+    run env TEST_TOOLKIT_A="${toolkit_a}" TEST_TOOLKIT_B="${toolkit_b}" \
+        CUDAToolkit_ROOT="${toolkit_b}" PATH="${toolkit_b}/bin:${PATH}" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            SELECTED_BACKEND=cuda
+            DRY_RUN=true
+            LLAMA_CUDA_ARCH=86
+            EFFECTIVE_CC_PATH="$(command -v cc)"
+            EFFECTIVE_CXX_PATH="$(command -v c++)"
+            EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT_A/bin/nvcc"
+            EFFECTIVE_CUDACXX_VERSION=12.0.140
+            EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+            BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+            READELF_PATH="$(command -v readelf)"
+            mkdir -p "$BUILDS_DIR"
+            configure_build
+            prepare_cuda_runtime_directories
+            [ "$CUDA_TOOLKIT_ROOT" = "$TEST_TOOLKIT_A" ]
+            [ "${CUDA_RUNTIME_DIRECTORIES[0]}" = "$TEST_TOOLKIT_A/lib64" ]
+        '
+    [ "$status" -eq 0 ]
+    [[ "${output}" == *"Setting CUDAToolkit_ROOT from effective CUDACXX: ${toolkit_a}"* ]]
+}
+
+@test "fix5d1b-14: ambiguous effective CUDA compiler path fails closed" {
+    local toolkit="${TEST_RUNTIME_HOME}/ambiguous-toolkit"
+    local wrapper="${TEST_RUNTIME_HOME}/nvcc-wrapper"
+    make_cuda_toolkit_fixture "${toolkit}"
+    cp "${toolkit}/bin/nvcc" "${wrapper}"
+    run env TEST_NVCC_WRAPPER="${wrapper}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CUDACXX_PATH="$TEST_NVCC_WRAPPER"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        configure_build
+    '
+    [ "$status" -eq 1 ]
+    [[ "${output}" =~ "Cannot resolve CUDA toolkit root from effective CUDACXX" ]]
+}
+
+@test "fix5d1b-15: static CUDA archives never contribute runtime directories" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/static-toolkit"
+    local static_dir="${TEST_RUNTIME_HOME}/static-cublas"
+    mkdir -p "${static_dir}"
+    make_cuda_toolkit_fixture "${toolkit}"
+    : >"${static_dir}/libcublas.a"
+    run env TEST_TOOLKIT="${toolkit}" TEST_STATIC_LIBRARY="${static_dir}/libcublas.a" \
+        bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            SELECTED_BACKEND=cuda
+            DRY_RUN=true
+            LLAMA_CUDA_ARCH=86
+            EFFECTIVE_CC_PATH="$(command -v cc)"
+            EFFECTIVE_CXX_PATH="$(command -v c++)"
+            EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+            EFFECTIVE_CUDACXX_VERSION=12.0.140
+            EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+            BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+            READELF_PATH="$(command -v readelf)"
+            mkdir -p "$BUILDS_DIR"
+            configure_build
+            cmake() {
+                command cmake "$@" "-DCUDA_cublas_LIBRARY=$TEST_STATIC_LIBRARY"
+            }
+            prepare_cuda_runtime_directories
+            [ "${CUDA_LIBRARY_CLASSIFICATIONS[1]}" = STATIC ]
+            [ "${#CUDA_RUNTIME_DIRECTORIES[@]}" -eq 1 ]
+            [ "${CUDA_RUNTIME_DIRECTORIES[0]}" = "$TEST_TOOLKIT/lib64" ]
+        '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-16: CUDA driver stub target is rejected" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/stub-toolkit"
+    make_cuda_toolkit_fixture "${toolkit}"
+    local stub_dir="${toolkit}/lib64/stubs"
+    mkdir -p "${stub_dir}"
+    cc -shared -fPIC -o "${stub_dir}/libcublas.so" "${toolkit}/cublas.c"
+    run env TEST_TOOLKIT="${toolkit}" TEST_STUB_LIBRARY="${stub_dir}/libcublas.so" \
+        bash -c '
+            source "$LRB_SCRIPT"
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            SELECTED_BACKEND=cuda
+            DRY_RUN=true
+            LLAMA_CUDA_ARCH=86
+            EFFECTIVE_CC_PATH="$(command -v cc)"
+            EFFECTIVE_CXX_PATH="$(command -v c++)"
+            EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+            EFFECTIVE_CUDACXX_VERSION=12.0.140
+            EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+            BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+            READELF_PATH="$(command -v readelf)"
+            mkdir -p "$BUILDS_DIR"
+            configure_build
+            cmake() {
+                command cmake "$@" "-DCUDA_cublas_LIBRARY=$TEST_STUB_LIBRARY"
+            }
+            prepare_cuda_runtime_directories
+        '
+    [ "$status" -ne 0 ]
+    [[ "${output}" =~ "no runtime IMPORTED_LOCATION" ]]
+}
+
+@test "fix5d1b-17: distinct verified CUDA library directories are preserved" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/split-toolkit"
+    make_cuda_toolkit_fixture "${toolkit}"
+    local cudart_dir="${toolkit}/runtime-cudart"
+    local cublas_dir="${toolkit}/runtime-cublas"
+    local cublaslt_dir="${toolkit}/runtime-cublaslt"
+    mkdir -p "${cudart_dir}" "${cublas_dir}" "${cublaslt_dir}"
+    cp "${toolkit}/lib64/libcudart.so" "${cudart_dir}/libcudart.so"
+    cp "${toolkit}/lib64/libcublas.so" "${cublas_dir}/libcublas.so"
+    cp "${toolkit}/lib64/libcublasLt.so" "${cublaslt_dir}/libcublasLt.so"
+    run env TEST_TOOLKIT="${toolkit}" TEST_CUDART_LIBRARY="${cudart_dir}/libcudart.so" \
+        TEST_CUBLAS_LIBRARY="${cublas_dir}/libcublas.so" \
+        TEST_CUBLASLT_LIBRARY="${cublaslt_dir}/libcublasLt.so" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            PLATFORM_OS=linux
+            PLATFORM_ARCH=x86_64
+            SELECTED_BACKEND=cuda
+            DRY_RUN=true
+            LLAMA_CUDA_ARCH=86
+            EFFECTIVE_CC_PATH="$(command -v cc)"
+            EFFECTIVE_CXX_PATH="$(command -v c++)"
+            EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+            EFFECTIVE_CUDACXX_VERSION=12.0.140
+            EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+            BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+            READELF_PATH="$(command -v readelf)"
+            mkdir -p "$BUILDS_DIR"
+            configure_build
+            cmake() {
+                command cmake "$@" \
+                    "-DCUDA_cudart_LIBRARY=$TEST_CUDART_LIBRARY" \
+                    "-DCUDA_cublas_LIBRARY=$TEST_CUBLAS_LIBRARY" \
+                    "-DCUDA_cublasLt_LIBRARY=$TEST_CUBLASLT_LIBRARY"
+            }
+            prepare_cuda_runtime_directories
+            [ "${#CUDA_RUNTIME_DIRECTORIES[@]}" -eq 3 ]
+            [ "${CUDA_RUNTIME_DIRECTORIES[0]}" = "${TEST_CUDART_LIBRARY%/*}" ]
+            [ "${CUDA_RUNTIME_DIRECTORIES[1]}" = "${TEST_CUBLAS_LIBRARY%/*}" ]
+            [ "${CUDA_RUNTIME_DIRECTORIES[2]}" = "${TEST_CUBLASLT_LIBRARY%/*}" ]
+        '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-18: CUDA discovery preserves toolkit and runtime paths containing spaces" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/cuda toolkit"
+    make_cuda_toolkit_fixture "${toolkit}"
+    run env TEST_TOOLKIT="${toolkit}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CC_PATH="$(command -v cc)"
+        EFFECTIVE_CXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        READELF_PATH="$(command -v readelf)"
+        mkdir -p "$BUILDS_DIR"
+        configure_build
+        prepare_cuda_runtime_directories
+        [ "${CUDA_TOOLKIT_ROOT}" = "$TEST_TOOLKIT" ]
+        [ "${CUDA_RUNTIME_DIRECTORIES[0]}" = "$TEST_TOOLKIT/lib64" ]
+        [[ "${BUILD_CMAKE_ARGS[*]}" == *"-DCMAKE_INSTALL_RPATH=$TEST_TOOLKIT/lib64"* ]]
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-19: discovery failure cleans only invocation-owned temporary files" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/failed-toolkit"
+    local probe_record="${TEST_RUNTIME_HOME}/failed-probe-path"
+    local unrelated="${TEST_RUNTIME_HOME}/unrelated-temporary"
+    make_cuda_toolkit_fixture "${toolkit}"
+    : >"${unrelated}"
+    run env TEST_TOOLKIT="${toolkit}" TEST_PROBE_RECORD="${probe_record}" bash -c '
+        source "$LRB_SCRIPT"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CC_PATH="$(command -v cc)"
+        EFFECTIVE_CXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        READELF_PATH="$(command -v readelf)"
+        mkdir -p "$BUILDS_DIR"
+        configure_build
+        cmake() {
+            printf "%s\n" "$CUDA_PROBE_DIR" >"$TEST_PROBE_RECORD"
+            return 73
+        }
+        prepare_cuda_runtime_directories || exit 73
+    '
+    [ "$status" -eq 73 ]
+    [ ! -e "$(cat "${probe_record}")" ]
+    [ -e "${unrelated}" ]
+    [[ "${output}" =~ "Isolated CUDA runtime discovery failed" ]]
+}
+
+@test "fix5d1b-20: malformed discovery result fails closed and cleans temporary files" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/invalid-result-toolkit"
+    local probe_record="${TEST_RUNTIME_HOME}/invalid-probe-path"
+    make_cuda_toolkit_fixture "${toolkit}"
+    run env TEST_TOOLKIT="${toolkit}" TEST_PROBE_RECORD="${probe_record}" bash -c '
+        source "$LRB_SCRIPT"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CC_PATH="$(command -v cc)"
+        EFFECTIVE_CXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        READELF_PATH="$(command -v readelf)"
+        mkdir -p "$BUILDS_DIR"
+        configure_build
+        cmake() {
+            printf "%s\n" "$CUDA_PROBE_DIR" >"$TEST_PROBE_RECORD"
+            mkdir -p "$4"
+            printf "INVALID|result\n" >"$4/cuda-discovery.txt"
+        }
+        prepare_cuda_runtime_directories
+    '
+    [ "$status" -eq 1 ]
+    [ ! -e "$(cat "${probe_record}")" ]
+    [[ "${output}" =~ "Invalid CUDA discovery result record" ]]
+}
+
+@test "fix5d1b-21: interrupted CUDA discovery removes its temporary project" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    local toolkit="${TEST_RUNTIME_HOME}/interrupted-toolkit"
+    local probe_record="${TEST_RUNTIME_HOME}/interrupted-probe-path"
+    make_cuda_toolkit_fixture "${toolkit}"
+    run env TEST_TOOLKIT="${toolkit}" TEST_PROBE_RECORD="${probe_record}" bash -c '
+        source "$LRB_SCRIPT"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        DRY_RUN=true
+        LLAMA_CUDA_ARCH=86
+        EFFECTIVE_CC_PATH="$(command -v cc)"
+        EFFECTIVE_CXX_PATH="$(command -v c++)"
+        EFFECTIVE_CUDACXX_PATH="$TEST_TOOLKIT/bin/nvcc"
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        READELF_PATH="$(command -v readelf)"
+        mkdir -p "$BUILDS_DIR"
+        configure_build
+        cmake() {
+            printf "%s\n" "$CUDA_PROBE_DIR" >"$TEST_PROBE_RECORD"
+            kill -TERM "$$"
+            return 0
+        }
+        prepare_cuda_runtime_directories
+    '
+    [ "$status" -eq 143 ]
+    [ ! -e "$(cat "${probe_record}")" ]
+}
+
+@test "fix5d1b-22: final CMake toolkit or library mismatch is rejected" {
+    local cache_file="${TEST_RUNTIME_HOME}/mismatched-CMakeCache.txt"
+    make_cmake_cache "${cache_file}" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER:FILEPATH=/opt/cuda/bin/nvcc" \
+        "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++" \
+        "CMAKE_CUDA_COMPILER_VERSION:STRING=12.0.140" \
+        "CUDAToolkit_ROOT:PATH=/opt/cuda-other" \
+        "CUDA_cudart_LIBRARY:FILEPATH=/opt/cuda/lib/libcudart.so" \
+        "CUDA_cublas_LIBRARY:FILEPATH=/opt/cuda/lib/libcublas.so" \
+        "CUDA_cublasLt_LIBRARY:FILEPATH=/opt/cuda/lib/libcublasLt.so" \
+        "CMAKE_INSTALL_RPATH:STRING=/opt/cuda/lib" \
+        "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON" \
+        "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF"
+    run env TEST_CACHE_FILE="${cache_file}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        EFFECTIVE_CUDACXX_PATH=/opt/cuda/bin/nvcc
+        EFFECTIVE_CUDACXX_VERSION=12.0.140
+        EFFECTIVE_CUDAHOSTCXX_PATH=/usr/bin/g++
+        CUDA_TOOLKIT_ROOT=/opt/cuda
+        CUDA_RUNTIME_DIRECTORIES=(/opt/cuda/lib)
+        CUDA_LIBRARY_NAMES=(cudart cublas cublasLt)
+        CUDA_LIBRARY_PATHS=(/opt/cuda/lib/libcudart.so /opt/cuda/lib/libcublas.so /opt/cuda/lib/libcublasLt.so)
+        CUDA_LIBRARY_CLASSIFICATIONS=(SHARED SHARED SHARED)
+        if toolchain_matches_cmake_cache "$(dirname "$TEST_CACHE_FILE")"; then
+            exit 1
+        fi
+        echo "MISMATCH_REJECTED"
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "MISMATCH_REJECTED" ]]
+}
+
+@test "fix5d1b-23: valid CUDA-configured release reuse skips upstream configure and build" {
+    local runtime="${TEST_RUNTIME_HOME}/cuda-reuse-runtime"
+    local release_dir="${runtime}/releases/cuda-release"
+    local cmake_marker="${TEST_RUNTIME_HOME}/full-configure-called"
+    local binary="${release_dir}/llama-server"
+    local binary_sha cuda_dirs
+    mkdir -p "${release_dir}"
+    cc -x c -Wl,-rpath,/opt/cuda/lib -o "${binary}" - <<'EOF'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) puts("cuda fixture");
+    if (argc > 1 && strcmp(argv[1], "--help") == 0) puts("usage");
+    return 0;
+}
+EOF
+    binary_sha=$(sha256_file "${binary}")
+    cuda_dirs='["/opt/cuda/lib"]'
+    jq -n --arg hash "${binary_sha}" --arg commit "${FIX5B_COMMIT}" \
+        --arg fingerprint "${FIX5B_FINGERPRINT}" --argjson cuda_dirs "${cuda_dirs}" \
+        '{schema_version:1,validation_status:"BUILD_VERIFIED",
+          resolved_commit_sha:$commit,build_configuration_fingerprint:$fingerprint,
+          binary_sha256:$hash,cuda_runtime_library_directories:$cuda_dirs}' \
+        >"${release_dir}/metadata.json"
+    run env TEST_CMAKE_MARKER="${cmake_marker}" bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cuda
+        RUNTIME_HOME="'"${runtime}"'"
+        BUILDS_DIR="'"${runtime}/builds"'"
+        RELEASES_DIR="'"${runtime}/releases"'"
+        RESOLVED_COMMIT="'"${FIX5B_COMMIT}"'"
+        BUILD_FINGERPRINT="'"${FIX5B_FINGERPRINT}"'"
+        BUILD_ID=cuda-release
+        CUDA_RUNTIME_DIRECTORIES=(/opt/cuda/lib)
+        READELF_PATH="$(command -v readelf)"
+        FORCE_BUILD=false
+        resolve_readelf
+        cmake() { : >"$TEST_CMAKE_MARKER"; return 1; }
+        execute_build
+    '
+    [ "$status" -eq 0 ]
+    [ ! -e "${cmake_marker}" ]
+    [[ "${output}" =~ "Existing verified release found" ]]
+}
+
+@test "fix5d1b-24: CUDA dry-run reports provisional identity without discovery" {
+    local runtime="${TEST_RUNTIME_HOME}/dry-run-cuda-runtime"
+    local cmake_calls="${TEST_RUNTIME_HOME}/dry-run-cmake-calls"
+    local discovery_marker="${TEST_RUNTIME_HOME}/dry-run-discovery-called"
+    run env LLAMA_CUDA_ARCH=86 TEST_CMAKE_CALLS="${cmake_calls}" \
+        TEST_DISCOVERY_MARKER="${discovery_marker}" TEST_RUNTIME="${runtime}" bash -c '
+            source "$LRB_SCRIPT"
+            trap - EXIT INT TERM HUP
+            detect_platform() {
+                PLATFORM_OS=linux
+                PLATFORM_ARCH=x86_64
+                PLATFORM_CUDA_AVAILABLE=true
+                PLATFORM_CUDA_VERSION=12.4
+                PLATFORM_NVIDIA_GPU=true
+                PLATFORM_METAL_AVAILABLE=false
+                DEFAULT_BACKEND=cuda
+                EFFECTIVE_CC_PATH="$(command -v cc)"
+                EFFECTIVE_CC_VERSION=test
+                EFFECTIVE_CXX_PATH="$(command -v c++)"
+                EFFECTIVE_CXX_VERSION=test
+                EFFECTIVE_CUDACXX_PATH=/opt/cuda/bin/nvcc
+                EFFECTIVE_CUDACXX_VERSION=12.0.140
+                EFFECTIVE_CUDAHOSTCXX_PATH="$(command -v c++)"
+                EFFECTIVE_CUDAHOSTCXX_VERSION=test
+            }
+            resolve_version() {
+                RESOLVED_COMMIT=0123456789abcdef0123456789abcdef01234567
+                RESOLVED_TAG=test
+            }
+            validate_readelf_dependency() { READELF_PATH=/usr/bin/readelf; }
+            cmake() {
+                printf "%s\n" "$*" >>"$TEST_CMAKE_CALLS"
+                if [[ "$1" == "--version" ]]; then
+                    echo "cmake version 3.28.3"
+                else
+                    : >"$TEST_DISCOVERY_MARKER"
+                fi
+            }
+            main --ref test --backend cuda --dry-run --output "$TEST_RUNTIME"
+        '
+    [ "$status" -eq 0 ]
+    [ ! -e "${discovery_marker}" ]
+    [ ! -e "${runtime}" ]
+    [ "$(cat "${cmake_calls}")" = "--version" ]
+    [[ "${output}" =~ "CUDA runtime directories: unresolved" ]]
+    [[ "${output}" =~ "provisional; CUDA discovery is not run in dry-run" ]]
+}
+
+@test "fix5d1b-25: missing and invalid platform context cannot bypass ELF validation" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        unset PLATFORM_OS
+        if validate_linux_elf "$BASH"; then exit 1; fi
+        PLATFORM_OS=windows
+        if validate_linux_elf "$BASH"; then exit 1; fi
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "Platform context is missing" ]]
+    [[ "${output}" =~ "Unsupported platform context 'windows'" ]]
+}
+
+@test "fix5d1b-26: artifact and CUDA verification require explicit valid platform context" {
+    run bash -c '
+        source "$LRB_SCRIPT"
+        trap - EXIT INT TERM HUP
+        unset PLATFORM_OS
+        if validate_existing_artifact release /tmp /missing /missing; then exit 1; fi
+        if verify_cuda_runtime_cache /missing; then exit 1; fi
+        if verify_cuda_rpath_cache /missing; then exit 1; fi
+        PLATFORM_OS=windows
+        if validate_existing_artifact release /tmp /missing /missing; then exit 1; fi
+        if verify_cuda_runtime_cache /missing; then exit 1; fi
+        if verify_cuda_rpath_cache /missing; then exit 1; fi
+        if validate_dependencies; then exit 1; fi
+    '
+    [ "$status" -eq 0 ]
+    [[ "${output}" =~ "Platform context is missing" ]]
+    [[ "${output}" =~ "Unsupported platform context 'windows'" ]]
+}
+
+# ============================================================================
+# LRB-001.FIX.5.D.1.B.FIX.2 CUDA Compiler Identity Regression Tests
+# ============================================================================
+
+FIX2_CMAKE_VERSION="3.28.3"
+FIX2_NVCC="/usr/local/cuda-12.8/bin/nvcc"
+FIX2_HOST="/usr/bin/g++-13"
+FIX2_VERSION="12.8.93"
+FIX2_ROOT="/usr/local/cuda-12.8"
+
+write_fix2_cache() {
+    local build_dir="$1"
+    local omit_version="${2:-false}"
+    local nvcc="${FIX2_NVCC}"
+    local host="${FIX2_HOST}"
+    local root="${FIX2_ROOT}"
+    mkdir -p "${build_dir}"
+    {
+        echo "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc"
+        echo "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++"
+        echo "CMAKE_CUDA_COMPILER:FILEPATH=${nvcc}"
+        echo "CMAKE_CUDA_HOST_COMPILER:FILEPATH=${host}"
+        if [[ "${omit_version}" != "true" ]]; then
+            echo "CMAKE_CUDA_COMPILER_VERSION:STRING=${FIX2_VERSION}"
+        fi
+        echo "CUDAToolkit_ROOT:PATH=${root}"
+        echo "CUDAToolkit_NVCC_EXECUTABLE:FILEPATH=${nvcc}"
+        echo "CUDA_cudart_LIBRARY:FILEPATH=${root}/lib64/libcudart.so"
+        echo "CUDA_cublas_LIBRARY:FILEPATH=${root}/lib64/libcublas.so"
+        echo "CUDA_cublasLt_LIBRARY:FILEPATH=${root}/lib64/libcublasLt.so"
+        echo "CMAKE_INSTALL_RPATH:STRING=${root}/lib64"
+        echo "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON"
+        echo "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF"
+    } >"${build_dir}/CMakeCache.txt"
+}
+
+write_fix2_identity() {
+    local build_dir="$1"
+    local cmake_version="${2:-${FIX2_CMAKE_VERSION}}"
+    local compiler="${3:-${FIX2_NVCC}}"
+    local host="${4:-${FIX2_HOST}}"
+    local compiler_id="${5:-NVIDIA}"
+    local version="${6-${FIX2_VERSION}}"
+    local root="${7:-${FIX2_ROOT}}"
+    mkdir -p "${build_dir}/CMakeFiles/${cmake_version}"
+    cat >"${build_dir}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${compiler}")
+set(CMAKE_CUDA_HOST_COMPILER "${host}")
+set(CMAKE_CUDA_COMPILER_ID "${compiler_id}")
+set(CMAKE_CUDA_COMPILER_VERSION "${version}")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${root}")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_VERSION "${version}")
+EOF
+}
+
+write_fix2_verify_runner() {
+    local runner="$1"
+    cat >"${runner}" <<'EOF'
+#!/usr/bin/env bash
+source "$LRB_SCRIPT"
+cmake() {
+    if [[ "$1" == "--version" ]]; then
+        if [[ "${FIX2_CMAKE_AMBIGUOUS:-false}" == "true" ]]; then
+            printf 'cmake version 3.28.3\ncmake version 3.29.0\n'
+        else
+            echo "cmake version 3.28.3"
+        fi
+        return 0
+    fi
+    command cmake "$@"
+}
+PLATFORM_OS=linux
+SELECTED_BACKEND=cuda
+EFFECTIVE_CC_PATH=/usr/bin/gcc
+EFFECTIVE_CXX_PATH=/usr/bin/g++
+EFFECTIVE_CUDACXX_PATH="${FIX2_NVCC:-/usr/local/cuda-12.8/bin/nvcc}"
+EFFECTIVE_CUDACXX_VERSION="${FIX2_VERSION:-12.8.93}"
+EFFECTIVE_CUDAHOSTCXX_PATH="${FIX2_HOST:-/usr/bin/g++-13}"
+CUDA_TOOLKIT_ROOT="${FIX2_ROOT:-/usr/local/cuda-12.8}"
+: "${CUDA_LIBRARY_PATHS[@]:-}"
+CUDA_RUNTIME_DIRECTORIES=("${FIX2_ROOT:-/usr/local/cuda-12.8}/lib64")
+CUDA_LIBRARY_NAMES=(cudart cublas cublasLt)
+CUDA_LIBRARY_PATHS=("${FIX2_ROOT:-/usr/local/cuda-12.8}/lib64/libcudart.so" "${FIX2_ROOT:-/usr/local/cuda-12.8}/lib64/libcublas.so" "${FIX2_ROOT:-/usr/local/cuda-12.8}/lib64/libcublasLt.so")
+CUDA_LIBRARY_CLASSIFICATIONS=(SHARED SHARED SHARED)
+READELF_PATH="${READELF_PATH:-$(command -v readelf)}"
+if [[ "${FIX2_CHECK_BOTH:-false}" == "true" ]]; then
+    toolchain_matches_cmake_cache "$BUILD_DIR" || exit 11
+fi
+verify_toolchain_match "$BUILD_DIR"
+EOF
+    chmod +x "${runner}"
+}
+
+@test "fix5d1b-fix2-T01: Version absent from cache but present in active compiler identity file" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-fix2-T02: Correct compiler identity with matching cache properties" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    write_fix2_identity "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-fix2-T03: Compiler identity file missing" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler identity file not found" ]]
+}
+
+@test "fix5d1b-fix2-T04: Required compiler version missing" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    mkdir -p "${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}"
+    cat >"${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${FIX2_NVCC}")
+set(CMAKE_CUDA_HOST_COMPILER "${FIX2_HOST}")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${FIX2_ROOT}")
+EOF
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Missing required CMake CUDA compiler identity value: CMAKE_CUDA_COMPILER_VERSION" ]]
+}
+
+@test "fix5d1b-fix2-T05: Empty compiler version" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${FIX2_NVCC}" "${FIX2_HOST}" "NVIDIA" ""
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Empty, unresolved, or executable CMake CUDA compiler identity value" ]]
+}
+
+@test "fix5d1b-fix2-T06: Compiler version mismatch" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${FIX2_NVCC}" "${FIX2_HOST}" "NVIDIA" "11.0.1"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler version mismatch" ]]
+}
+
+@test "fix5d1b-fix2-T07: Compiler path mismatch" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "/usr/local/cuda-11.0/bin/nvcc"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake generated CUDA compiler mismatch" ]]
+}
+
+@test "fix5d1b-fix2-T08: Toolkit root mismatch" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${FIX2_NVCC}" "${FIX2_HOST}" "NVIDIA" "${FIX2_VERSION}" "/usr/local/cuda-11.0"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA toolkit root mismatch" ]]
+}
+
+@test "fix5d1b-fix2-T09: Host compiler mismatch" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${FIX2_NVCC}" "/usr/bin/g++-12"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA host compiler mismatch" ]]
+}
+
+@test "fix5d1b-fix2-T10: Unexpected compiler identification" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${FIX2_NVCC}" "${FIX2_HOST}" "Clang"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler identification mismatch: expected NVIDIA, got Clang" ]]
+}
+
+@test "fix5d1b-fix2-T11: Conflicting duplicate identity values" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    mkdir -p "${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}"
+    cat >"${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${FIX2_NVCC}")
+set(CMAKE_CUDA_HOST_COMPILER "${FIX2_HOST}")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "${FIX2_VERSION}")
+set(CMAKE_CUDA_COMPILER_VERSION "11.0.1")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${FIX2_ROOT}")
+EOF
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Conflicting duplicate CMAKE_CUDA_COMPILER_VERSION values" ]]
+}
+
+@test "fix5d1b-fix2-T12: Malformed or executable identity expressions" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    local marker="${TEST_RUNTIME_HOME}/pwned"
+    write_fix2_cache "${build_dir}" "true"
+    mkdir -p "${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}"
+    cat >"${build_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${FIX2_NVCC}")
+set(CMAKE_CUDA_HOST_COMPILER "${FIX2_HOST}")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "\$(touch ${marker})")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${FIX2_ROOT}")
+EOF
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [ ! -e "${marker}" ]
+    [[ "$output" =~ "unresolved, or executable CMake CUDA compiler identity value" ]]
+
+    local malformed_dir="${TEST_RUNTIME_HOME}/build-malformed"
+    write_fix2_cache "${malformed_dir}" "true"
+    mkdir -p "${malformed_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}"
+    cat >"${malformed_dir}/CMakeFiles/${FIX2_CMAKE_VERSION}/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${FIX2_NVCC}")
+set(CMAKE_CUDA_HOST_COMPILER "${FIX2_HOST}")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "${FIX2_VERSION}" extra)
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${FIX2_ROOT}")
+EOF
+    run env BUILD_DIR="${malformed_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "Malformed or unsupported CMake CUDA compiler identity assignment" ]]
+}
+
+@test "fix5d1b-fix2-T13: Paths containing spaces" {
+    local build_dir="${TEST_RUNTIME_HOME}/build space"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    local nvcc="/opt/cuda tool kit/bin/nvcc"
+    local host="/usr/bin/g++-13"
+    local root="/opt/cuda tool kit"
+    mkdir -p "${build_dir}"
+    {
+        echo "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc"
+        echo "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++"
+        echo "CMAKE_CUDA_COMPILER:FILEPATH=${nvcc}"
+        echo "CMAKE_CUDA_HOST_COMPILER:FILEPATH=${host}"
+        echo "CUDAToolkit_ROOT:PATH=${root}"
+        echo "CUDAToolkit_NVCC_EXECUTABLE:FILEPATH=${nvcc}"
+        echo "CUDA_cudart_LIBRARY:FILEPATH=${root}/lib64/libcudart.so"
+        echo "CUDA_cublas_LIBRARY:FILEPATH=${root}/lib64/libcublas.so"
+        echo "CUDA_cublasLt_LIBRARY:FILEPATH=${root}/lib64/libcublasLt.so"
+        echo "CMAKE_INSTALL_RPATH:STRING=${root}/lib64"
+        echo "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON"
+        echo "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF"
+    } >"${build_dir}/CMakeCache.txt"
+    write_fix2_identity "${build_dir}" "${FIX2_CMAKE_VERSION}" "${nvcc}" "${host}" "NVIDIA" "${FIX2_VERSION}" "${root}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" FIX2_NVCC="${nvcc}" FIX2_HOST="${host}" FIX2_ROOT="${root}" \
+        bash "${runner}"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-fix2-T14: Stale identity file from another CMake version" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    mkdir -p "${build_dir}/CMakeFiles/3.27.0"
+    cat >"${build_dir}/CMakeFiles/3.27.0/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "${FIX2_NVCC}")
+set(CMAKE_CUDA_HOST_COMPILER "${FIX2_HOST}")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "${FIX2_VERSION}")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "${FIX2_ROOT}")
+EOF
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "stale compiler identity files are not selected" ]]
+
+    write_fix2_identity "${build_dir}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-fix2-T15: Ambiguous active identity source" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}" "true"
+    write_fix2_identity "${build_dir}" "3.28.3"
+    write_fix2_identity "${build_dir}" "3.29.0"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" FIX2_CMAKE_AMBIGUOUS=true bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "active identity source is missing or ambiguous" ]]
+}
+
+@test "fix5d1b-fix2-T16: Contradictory cache and generated identity" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    sed -i 's/^CMAKE_CUDA_COMPILER_VERSION:STRING=.*/CMAKE_CUDA_COMPILER_VERSION:STRING=11.0.1/' "${build_dir}/CMakeCache.txt"
+    write_fix2_identity "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "CMake CUDA compiler version cache contradicts generated identity" ]]
+}
+
+@test "fix5d1b-fix2-T17: Both affected verification paths use consistent identity checks" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    write_fix2_cache "${build_dir}"
+    write_fix2_identity "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" FIX2_CHECK_BOTH=true bash "${runner}"
+    [ "$status" -eq 0 ]
+
+    rm -rf "${build_dir}/CMakeFiles"
+    run env BUILD_DIR="${build_dir}" FIX2_CHECK_BOTH=true bash "${runner}"
+    [ "$status" -ne 0 ]
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+}
+
+@test "fix5d1b-fix2-T18: CPU and Metal do not require CUDA identity files" {
+    local cpu_dir="${TEST_RUNTIME_HOME}/cpu-build"
+    local metal_dir="${TEST_RUNTIME_HOME}/metal-build"
+    mkdir -p "${cpu_dir}" "${metal_dir}"
+    make_cmake_cache "${cpu_dir}/CMakeCache.txt" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++"
+    make_cmake_cache "${metal_dir}/CMakeCache.txt" \
+        "CMAKE_C_COMPILER:FILEPATH=/usr/bin/clang" \
+        "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/clang++"
+
+    run bash -c '
+        source "$LRB_SCRIPT"
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cpu
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        verify_toolchain_match "'"${cpu_dir}"'"
+        PLATFORM_OS=macos
+        SELECTED_BACKEND=metal
+        EFFECTIVE_CC_PATH=/usr/bin/clang
+        EFFECTIVE_CXX_PATH=/usr/bin/clang++
+        verify_toolchain_match "'"${metal_dir}"'"
+    '
+    [ "$status" -eq 0 ]
+}
+
+@test "fix5d1b-fix2-T19: Identity verification failure prevents compilation and publication" {
+    run env TEST_RUNTIME_HOME="${TEST_RUNTIME_HOME}" bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        SELECTED_JOBS=2
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        EFFECTIVE_CUDACXX_PATH=/usr/local/cuda-12.8/bin/nvcc
+        EFFECTIVE_CUDACXX_VERSION=12.8.93
+        EFFECTIVE_CUDAHOSTCXX_PATH=/usr/bin/g++-13
+        CUDA_TOOLKIT_ROOT=/usr/local/cuda-12.8
+        CUDA_RUNTIME_DIRECTORIES=(/usr/local/cuda-12.8/lib64)
+        CUDA_LIBRARY_NAMES=(cudart cublas cublasLt)
+        CUDA_LIBRARY_PATHS=(/usr/local/cuda-12.8/lib64/libcudart.so /usr/local/cuda-12.8/lib64/libcublas.so /usr/local/cuda-12.8/lib64/libcublasLt.so)
+        CUDA_LIBRARY_CLASSIFICATIONS=(SHARED SHARED SHARED)
+        READELF_PATH="$(command -v readelf)"
+        RESOLVED_COMMIT=0123456789abcdef0123456789abcdef01234567
+        BUILD_ID=fix2-fail
+        BUILD_CMAKE_ARGS=()
+        FORCE_BUILD=false
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "cmake version 3.28.3"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2/CMakeFiles/3.28.3"
+                printf "%s\n" \
+                    "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+                    "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+                    "CMAKE_CUDA_COMPILER:FILEPATH=/usr/local/cuda-12.8/bin/nvcc" \
+                    "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++-13" \
+                    "CUDAToolkit_ROOT:PATH=/usr/local/cuda-12.8" \
+                    "CUDAToolkit_NVCC_EXECUTABLE:FILEPATH=/usr/local/cuda-12.8/bin/nvcc" \
+                    "CUDA_cudart_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcudart.so" \
+                    "CUDA_cublas_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcublas.so" \
+                    "CUDA_cublasLt_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcublasLt.so" \
+                    "CMAKE_INSTALL_RPATH:STRING=/usr/local/cuda-12.8/lib64" \
+                    "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON" \
+                    "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF" >"$2/CMakeCache.txt"
+                cat >"$2/CMakeFiles/3.28.3/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "/usr/local/cuda-12.8/bin/nvcc")
+set(CMAKE_CUDA_HOST_COMPILER "/usr/bin/g++-13")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "11.0.1")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "/usr/local/cuda-12.8")
+EOF
+                return 0
+            fi
+            if [ "$1" = "--build" ]; then
+                : >"$TEST_RUNTIME_HOME/build-called"
+                return 0
+            fi
+            return 1
+        }
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    [ ! -e "${TEST_RUNTIME_HOME}/build-called" ]
+    [ ! -d "${TEST_RUNTIME_HOME}/releases/fix2-fail" ]
+    [[ "$output" =~ "CMake CUDA compiler version mismatch" ]]
+}
+
+@test "fix5d1b-fix2-T20: Historical artifact remains unchanged after verification failure" {
+    local runtime="${TEST_RUNTIME_HOME}/runtime"
+    mkdir -p "${runtime}/releases/fix2-historical"
+    printf 'historical-binary\n' >"${runtime}/releases/fix2-historical/llama-server"
+    printf 'historical-metadata\n' >"${runtime}/releases/fix2-historical/metadata.json"
+    local before
+    before=$(cat "${runtime}/releases/fix2-historical/llama-server" "${runtime}/releases/fix2-historical/metadata.json")
+
+    run env TEST_RUNTIME_HOME="${runtime}" bash -c '
+        source "$LRB_SCRIPT"
+        RUNTIME_HOME="$TEST_RUNTIME_HOME"
+        SOURCE_DIR="$TEST_RUNTIME_HOME/source"
+        BUILDS_DIR="$TEST_RUNTIME_HOME/builds"
+        RELEASES_DIR="$TEST_RUNTIME_HOME/releases"
+        LOGS_DIR="$TEST_RUNTIME_HOME/logs"
+        STATE_DIR="$TEST_RUNTIME_HOME/state"
+        LOG_FILE="$LOGS_DIR/test.log"
+        mkdir -p "$SOURCE_DIR" "$BUILDS_DIR" "$RELEASES_DIR" "$LOGS_DIR" "$STATE_DIR"
+        touch "$LOG_FILE"
+        PLATFORM_OS=linux
+        PLATFORM_ARCH=x86_64
+        SELECTED_BACKEND=cuda
+        SELECTED_JOBS=2
+        EFFECTIVE_CC_PATH=/usr/bin/gcc
+        EFFECTIVE_CXX_PATH=/usr/bin/g++
+        EFFECTIVE_CUDACXX_PATH=/usr/local/cuda-12.8/bin/nvcc
+        EFFECTIVE_CUDACXX_VERSION=12.8.93
+        EFFECTIVE_CUDAHOSTCXX_PATH=/usr/bin/g++-13
+        CUDA_TOOLKIT_ROOT=/usr/local/cuda-12.8
+        CUDA_RUNTIME_DIRECTORIES=(/usr/local/cuda-12.8/lib64)
+        CUDA_LIBRARY_NAMES=(cudart cublas cublasLt)
+        CUDA_LIBRARY_PATHS=(/usr/local/cuda-12.8/lib64/libcudart.so /usr/local/cuda-12.8/lib64/libcublas.so /usr/local/cuda-12.8/lib64/libcublasLt.so)
+        CUDA_LIBRARY_CLASSIFICATIONS=(SHARED SHARED SHARED)
+        READELF_PATH="$(command -v readelf)"
+        RESOLVED_COMMIT=0123456789abcdef0123456789abcdef01234567
+        BUILD_ID=fix2-historical
+        BUILD_CMAKE_ARGS=()
+        FORCE_BUILD=true
+        cmake() {
+            if [ "$1" = "--version" ]; then echo "cmake version 3.28.3"; return 0; fi
+            if [ "$1" = "-B" ]; then
+                mkdir -p "$2/CMakeFiles/3.28.3"
+                printf "%s\n" \
+                    "CMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc" \
+                    "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++" \
+                    "CMAKE_CUDA_COMPILER:FILEPATH=/usr/local/cuda-12.8/bin/nvcc" \
+                    "CMAKE_CUDA_HOST_COMPILER:FILEPATH=/usr/bin/g++-13" \
+                    "CUDAToolkit_ROOT:PATH=/usr/local/cuda-12.8" \
+                    "CUDAToolkit_NVCC_EXECUTABLE:FILEPATH=/usr/local/cuda-12.8/bin/nvcc" \
+                    "CUDA_cudart_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcudart.so" \
+                    "CUDA_cublas_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcublas.so" \
+                    "CUDA_cublasLt_LIBRARY:FILEPATH=/usr/local/cuda-12.8/lib64/libcublasLt.so" \
+                    "CMAKE_INSTALL_RPATH:STRING=/usr/local/cuda-12.8/lib64" \
+                    "CMAKE_BUILD_WITH_INSTALL_RPATH:BOOL=ON" \
+                    "CMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=OFF" >"$2/CMakeCache.txt"
+                cat >"$2/CMakeFiles/3.28.3/CMakeCUDACompiler.cmake" <<EOF
+set(CMAKE_CUDA_COMPILER "/usr/local/cuda-12.8/bin/nvcc")
+set(CMAKE_CUDA_HOST_COMPILER "/usr/bin/g++-13")
+set(CMAKE_CUDA_COMPILER_ID "NVIDIA")
+set(CMAKE_CUDA_COMPILER_VERSION "11.0.1")
+set(CMAKE_CUDA_COMPILER_TOOLKIT_ROOT "/usr/local/cuda-12.8")
+EOF
+                return 0
+            fi
+            return 1
+        }
+        execute_build
+    '
+    [ "$status" -ne 0 ]
+    local after
+    after=$(cat "${runtime}/releases/fix2-historical/llama-server" "${runtime}/releases/fix2-historical/metadata.json")
+    [ "${before}" = "${after}" ]
+    [ -z "$(find "${runtime}/releases" -maxdepth 1 -name '.tmp-release-*' -print)" ]
+    [ -z "$(find "${runtime}/releases" -maxdepth 1 -name '.backup-release-*' -print)" ]
+}
+
+@test "fix5d1b-fix2-T21: Minimal real CMake CUDA configuration uses generated identity file" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    command -v cmake >/dev/null 2>&1 || skip "cmake unavailable"
+    command -v nvcc >/dev/null 2>&1 || skip "local CUDA toolkit unavailable"
+    local nvcc_real nvcc_version host_gxx
+    nvcc_real=$(readlink -f "$(command -v nvcc)")
+    nvcc_version=$(nvcc --version 2>/dev/null | sed -n 's/.*V\([0-9][0-9.]*\).*/\1/p' | head -n 1)
+    [[ -n "${nvcc_version}" ]] || skip "local nvcc version unavailable"
+    host_gxx="/usr/bin/g++-12"
+    [[ -x "${host_gxx}" ]] || host_gxx="/usr/bin/g++-11"
+    [[ -x "${host_gxx}" ]] || host_gxx="$(command -v g++)"
+
+    run env TEST_RUNTIME_HOME="${TEST_RUNTIME_HOME}" NVCC_REAL="${nvcc_real}" NVCC_VERSION="${nvcc_version}" HOST_GXX="${host_gxx}" bash -c '
+        source "$LRB_SCRIPT"
+        root="$(dirname "$(dirname "$NVCC_REAL")")"
+        mkdir -p "$TEST_RUNTIME_HOME/project"
+        cat >"$TEST_RUNTIME_HOME/project/CMakeLists.txt" <<EOF
+cmake_minimum_required(VERSION 3.17)
+project(lrb_cuda_identity_probe LANGUAGES CXX CUDA)
+find_package(CUDAToolkit REQUIRED)
+EOF
+        build_dir="$TEST_RUNTIME_HOME/real-build"
+        env -u CUDAHOSTCXX -u CC -u CXX cmake -S "$TEST_RUNTIME_HOME/project" -B "$build_dir" \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_CUDA_COMPILER=$NVCC_REAL" \
+            "-DCMAKE_CUDA_HOST_COMPILER=$HOST_GXX" \
+            "-DCUDAToolkit_ROOT=$root" \
+            "-DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler" >/dev/null
+        ! grep -q "^CMAKE_CUDA_COMPILER_VERSION" "$build_dir/CMakeCache.txt"
+        cmake_version=$(cmake --version | head -n 1 | awk "{print \$3}")
+        test -f "$build_dir/CMakeFiles/$cmake_version/CMakeCUDACompiler.cmake"
+        PLATFORM_OS=linux
+        SELECTED_BACKEND=cuda
+        EFFECTIVE_CUDACXX_PATH="$NVCC_REAL"
+        EFFECTIVE_CUDACXX_VERSION="$NVCC_VERSION"
+        EFFECTIVE_CUDAHOSTCXX_PATH="$HOST_GXX"
+        CUDA_TOOLKIT_ROOT="$root"
+        CUDA_TOOLKIT_VERSION="$NVCC_VERSION"
+        verify_cuda_cmake_identity "$build_dir"
+    '
+    [ "$status" -eq 0 ]
+}
+
+
+# ============================================================================
+# T22: Explicit toolchain selection respects CC, CXX, CUDACXX, CUDAHOSTCXX
+# ============================================================================
+
+@test "fix5d1b-fix2-T22: Explicit toolchain selection respects environment variables" {
+    local mock_bin="${TEST_RUNTIME_HOME}/bin"
+    mkdir -p "${mock_bin}"
+    for tool in my-cc my-cxx my-nvcc my-host-g++; do
+        cat >"${mock_bin}/${tool}" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "Cuda compilation tools, release 12.3, V12.3.0"
+else
+    echo "12.3.0"
+fi
+EOF
+        chmod +x "${mock_bin}/${tool}"
+    done
+
+    run env \
+        CC="${mock_bin}/my-cc" \
+        CXX="${mock_bin}/my-cxx" \
+        CUDACXX="${mock_bin}/my-nvcc" \
+        CUDAHOSTCXX="${mock_bin}/my-host-g++" \
+        bash -c '
+            source "$LRB_SCRIPT"
+            resolve_effective_compiler CC gcc
+            resolve_effective_compiler CXX g++
+            resolve_effective_compiler CUDACXX nvcc
+            resolve_effective_compiler CUDAHOSTCXX g++
+        '
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"${mock_bin}/my-cc|12.3.0"* ]]
+    [[ "$output" == *"${mock_bin}/my-cxx|12.3.0"* ]]
+    [[ "$output" == *"${mock_bin}/my-nvcc|12.3.0"* ]]
+    [[ "$output" == *"${mock_bin}/my-host-g++|12.3.0"* ]]
+}
+
+# ============================================================================
+# T23: Conflicting inherited compiler variables do not override fixture configuration
+# ============================================================================
+
+@test "fix5d1b-fix2-T23: Conflicting inherited compiler variables do not override fixture configuration" {
+    [[ "$(uname -s)" == "Linux" ]] || skip "Linux CMake fixture"
+    command -v cmake >/dev/null 2>&1 || skip "cmake unavailable"
+    command -v nvcc >/dev/null 2>&1 || skip "local CUDA toolkit unavailable"
+    local nvcc_real host_gxx
+    nvcc_real=$(readlink -f "$(command -v nvcc)")
+    host_gxx="/usr/bin/g++-12"
+    [[ -x "${host_gxx}" ]] || host_gxx="/usr/bin/g++-11"
+    [[ -x "${host_gxx}" ]] || host_gxx="$(command -v g++)"
+
+    run env TEST_RUNTIME_HOME="${TEST_RUNTIME_HOME}" \
+        NVCC_REAL="${nvcc_real}" HOST_GXX="${host_gxx}" \
+        CC="/usr/bin/conflicting-cc" CXX="/usr/bin/conflicting-cxx" \
+        CUDAHOSTCXX="/usr/bin/conflicting-host-g++" \
+        bash -c '
+        source "$LRB_SCRIPT"
+        root="$(dirname "$(dirname "$NVCC_REAL")")"
+        mkdir -p "$TEST_RUNTIME_HOME/project"
+        cat >"$TEST_RUNTIME_HOME/project/CMakeLists.txt" <<EOF
+cmake_minimum_required(VERSION 3.17)
+project(lrb_cuda_identity_probe LANGUAGES CXX CUDA)
+find_package(CUDAToolkit REQUIRED)
+EOF
+        build_dir="$TEST_RUNTIME_HOME/real-build"
+        env -u CUDAHOSTCXX -u CC -u CXX cmake -S "$TEST_RUNTIME_HOME/project" -B "$build_dir" \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_CUDA_COMPILER=$NVCC_REAL" \
+            "-DCMAKE_CUDA_HOST_COMPILER=$HOST_GXX" \
+            "-DCUDAToolkit_ROOT=$root" \
+            "-DCMAKE_CUDA_FLAGS=-allow-unsupported-compiler" >/dev/null
+        grep -q "CMAKE_CUDA_HOST_COMPILER" "$build_dir/CMakeCache.txt"
+        grep "CMAKE_CUDA_HOST_COMPILER" "$build_dir/CMakeCache.txt" | grep -Fq "$HOST_GXX"
+    '
+    [ "$status" -eq 0 ]
+}
+
+# ============================================================================
+# T24: Configuration failure prevents further verification
+# ============================================================================
+
+@test "fix5d1b-fix2-T24: Configuration failure prevents further verification" {
+    local build_dir="${TEST_RUNTIME_HOME}/build"
+    local runner="${TEST_RUNTIME_HOME}/verify.sh"
+    mkdir -p "${build_dir}"
+    write_fix2_verify_runner "${runner}"
+    run env BUILD_DIR="${build_dir}" bash "${runner}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CMake cache not found at ${build_dir}/CMakeCache.txt. Configuration may have failed."* ]]
+}
+
+# ============================================================================
+# T25: Explicit invalid toolchain rejection
+# ============================================================================
+
+@test "fix5d1b-fix2-T25: Explicit invalid toolchain rejection" {
+    local missing="${TEST_RUNTIME_HOME}/missing-cc"
+    run env CC="${missing}" bash -c '
+        source "$LRB_SCRIPT"
+        resolve_effective_compiler CC gcc
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"is not an executable file."* ]]
+
+    run env CXX="definitely-missing-cxx" bash -c '
+        source "$LRB_SCRIPT"
+        resolve_effective_compiler CXX g++
+    '
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not found in PATH."* ]]
 }
