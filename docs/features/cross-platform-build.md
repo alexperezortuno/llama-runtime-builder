@@ -86,16 +86,18 @@ The builder resolves each compiler from the standard CMake environment variable 
 
 ### CMake Toolchain Verification (Backend-Aware)
 
-The builder verifies that the compilers recorded in `CMakeCache.txt` match the intended effective toolchain after CMake configuration:
+The builder verifies that the compilers recorded in `CMakeCache.txt` and CMake-generated compiler identity files match the intended effective toolchain after CMake configuration:
 
 - **Shared cache extraction helper** (`get_cmake_cache_property`): Extracts properties from `CMakeCache.txt` using `awk` (Bash 3.2+ compatible). Supports `STRING`, `FILEPATH`, and other cache types. Preserves values with spaces and embedded `=` signs. Returns empty for absent optional properties without failing.
 - **All backends**: Effective C compiler (`CMAKE_C_COMPILER`) and C++ compiler (`CMAKE_CXX_COMPILER`) are always validated. Missing required properties or mismatches cause verification failure.
-- **CUDA only**: Also validates `CMAKE_CUDA_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` when requested. Preserves existing CUDA toolchain override behavior.
-- **Metal and CPU**: Do not require CUDA compiler properties. Absence of CUDA entries in `CMakeCache.txt` is expected and non-fatal.
-- **Two verification paths with consistent rules**:
+- **CUDA active compiler identity**: Real CMake caches do not persist `CMAKE_CUDA_COMPILER_VERSION`. For CUDA builds, the builder resolves the active CMake version and reads `${build_dir}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake` using `get_effective_cmake_version()`, `read_cmake_cuda_compiler_identity()`, and `load_cmake_cuda_compiler_identity()`. It validates compiler path, host compiler path, compiler ID (`NVIDIA`), compiler version, toolkit root, and optional toolkit version. Generated identity assignments are parsed as literal data; malformed, empty, unresolved, executable, duplicate-conflicting, stale, symlinked, missing, or ambiguous identity data fails closed.
+- **CUDA cache cross-check**: `verify_cuda_cmake_identity()` validates CUDA compiler and host compiler cache properties when requested, checks the optional cache compiler version when present, and rejects any conflict between present cache values and generated identity. Cache `CMAKE_CUDA_COMPILER_VERSION` is optional, but generated compiler version is required.
+- **Metal and CPU**: Do not require CUDA compiler properties or generated CUDA identity files. Absence of CUDA entries in `CMakeCache.txt` is expected and non-fatal.
+- **Two verification paths with the same CUDA identity rules**:
   - `toolchain_matches_cmake_cache()`: Predicate used by existing-build reuse checks (`verify_existing_build`). Returns success/failure without diagnostics.
-  - `verify_toolchain_match()`: Strict verification used after CMake configuration (`execute_build`). Emits explicit diagnostics identifying backend, cache property, expected value, and actual/missing status. Fail-closed; never silently terminates.
+  - `verify_toolchain_match()`: Strict verification used after CMake configuration (`execute_build`). Emits explicit diagnostics identifying backend, cache or generated identity property, expected value, and actual/missing status. Fail-closed; never silently terminates.
 - **Root cause fixed (DEF-010)**: Previously, unconditional extraction of CUDA compiler entries caused `grep` exit 1 + `pipefail` to terminate Metal and CPU builds before compilation. Backend gating now avoids CUDA property access for non-CUDA backends.
+- **CUDA compiler identity correction (FIX.5.D.1.B.FIX.2)**: Verification no longer requires `CMAKE_CUDA_COMPILER_VERSION` in `CMakeCache.txt`. Both verification paths share the generated active CMake compiler identity check and therefore agree on the same configuration.
 
 ### Build Fingerprint
 
@@ -121,6 +123,10 @@ Identical effective toolchains produce deterministic fingerprints. Different eff
 | `configure_build` | Build CMake args with revision-aware options and explicit compilers |
 | `compute_build_fingerprint` | Generate build identity including effective toolchain |
 | `get_cmake_cache_property` | Extract a single property from CMakeCache.txt (Bash 3.2+ awk) |
+| `get_effective_cmake_version` | Resolve active CMake version; reject missing or ambiguous output |
+| `read_cmake_cuda_compiler_identity` | Safely parse literal CMake CUDA compiler identity assignments |
+| `load_cmake_cuda_compiler_identity` | Load active `${build_dir}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake` |
+| `verify_cuda_cmake_identity` | Shared CUDA identity verifier for cache and generated identity |
 | `toolchain_matches_cmake_cache` | Predicate: CMake cache matches intended toolchain |
 | `verify_toolchain_match` | Strict verification with diagnostics after CMake config |
 | `execute_build` | Run CMake configure and build |

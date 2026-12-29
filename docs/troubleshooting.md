@@ -29,12 +29,13 @@
 
 ### Missing dependencies
 
-**Error**: Lists missing `git`, `cmake`, `ninja`, `jq`, or compiler. `curl` is listed only when effective selector is `--latest` and effective provider is `github`.
+**Error**: Lists missing `git`, `cmake`, `ninja`, `jq`, compiler, or Linux GNU Binutils `readelf`. `curl` is listed only when effective selector is `--latest` and effective provider is `github`.
 
 **Solution**: Install missing packages:
 ```bash
 # Linux
 sudo apt install git cmake ninja-build jq gcc g++
+sudo apt install binutils  # Linux ELF inspection
 
 # macOS
 xcode-select --install
@@ -91,13 +92,49 @@ sudo apt install jq  # or brew install jq
 ```
 Corrupted executables are never executed during verification.
 
-### Linux CUDA RUNPATH contains trailing colon
+### GNU Binutils readelf missing or unsupported
 
-**Error**: `readelf -d llama-server | grep RUNPATH` shows a trailing `:` (empty path component).
+**Error**: `GNU Binutils readelf is required for Linux ELF validation.` or `Missing mandatory dependencies` lists `GNU Binutils readelf`.
 
-**Cause**: DEF-003, tracked for physical operator validation; the builder does not modify ELF RUNPATH post-build.
+**Solution**: Install GNU Binutils on Debian, Ubuntu, or Pop!_OS:
+```bash
+sudo apt install binutils
+```
 
-**Solution**: Validate on a physical Linux CUDA build and address via the planned reproducibility/security work. Do not deploy a binary with an empty RUNPATH component.
+The builder runs `LC_ALL=C readelf --wide --dynamic` before executing or publishing Linux artifacts. This inspection is static; it does not execute the inspected binary. It rejects empty, relative, build, temporary, stub, ambiguous, or unverified CUDA path entries. macOS does not require `readelf`.
+
+SHA256 proves a file matches recorded bytes. It does not prove its dynamic loader search path is safe. Inspect ELF paths before `--version` or `--help` smoke tests, because those tests execute the binary. Apply the same inspection before reusing a release, because a hash-matching old artifact can still contain an unsafe search path.
+
+Do not use `ldd` as a substitute. The gate must inspect stored ELF path tags without asking the dynamic loader to resolve or execute the target.
+
+DEF-003 remains pending physical CUDA validation. Do not treat synthetic fixtures as proof of physical CUDA compatibility.
+
+### CUDA toolkit discovery or identity mismatch
+
+**Cause**: The effective `CUDACXX`, CUDA headers, CMake toolkit discovery, imported runtime libraries, or final CMake cache identify different toolkits.
+
+**Solution**: Select `CUDACXX` from the intended toolkit's `bin` directory. Ensure matching toolkit headers and shared runtime libraries are installed. The builder fails closed on identity mismatches and driver-stub libraries.
+
+Discovery uses a temporary minimal CMake project. It does not configure or download the upstream source. Dry-run skips discovery and reports CUDA paths as unresolved.
+
+### CUDA compiler identity file missing or inconsistent
+
+**Errors**:
+- `Missing required CMake CUDA compiler identity value: CMAKE_CUDA_COMPILER_VERSION`
+- `CMake CUDA compiler identity file not found at ...`
+- `Active CMake CUDA compiler identity file not found at ...; stale compiler identity files are not selected.`
+- `CMake generated CUDA compiler mismatch: expected ..., got ...`
+- `CMake CUDA compiler version cache contradicts generated identity: cache=..., generated=...`
+
+**Cause**: LRB-001.FIX.5.D.1.B.FIX.2 verifies the active CUDA compiler identity from `${build_dir}/CMakeFiles/${cmake_version}/CMakeCUDACompiler.cmake`. Real CMake caches do not persist `CMAKE_CUDA_COMPILER_VERSION`. A missing, stale, malformed, ambiguous, or contradictory generated identity file means the configured build does not match the selected CUDA compiler, host compiler, compiler version, or toolkit root.
+
+**Solution**: Use a matching CMake and CUDA compiler toolchain, remove stale build directories if the CMake version changed, and rebuild with `--force` when the existing build directory has inconsistent compiler identity. Do not create or edit `CMakeCUDACompiler.cmake` manually. Verify with:
+```bash
+cmake --version
+nvcc --version
+```
+
+The builder never selects an identity file by recursive first match. It requires the exact active path for the effective CMake version and rejects conflicting cache or generated values. CPU and Metal builds do not require CUDA identity files. Physical llama.cpp CUDA compatibility remains `HUMAN_VALIDATION_PENDING`; do not treat synthetic fixtures as proof.
 
 ### Invalid or missing compiler override
 
