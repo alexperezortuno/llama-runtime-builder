@@ -15,11 +15,14 @@
 7. Manage source repository (clone/fetch/checkout detached HEAD)
 8. Configure CMake with backend-specific options verified against upstream revision
 9. Compute build identity fingerprint
-10. Execute build with Ninja
-11. Validate binary via `--version` and `--help` smoke tests
-12. Stage artifacts in temporary directory on destination filesystem
-13. Publish release atomically via `mv`
-14. Generate `metadata.json`
+10. Inspect generated Linux CUDA linker command before compilation
+11. Execute build with Ninja
+12. Inspect Linux ELF `DT_RPATH` and `DT_RUNPATH` before smoke tests
+13. Validate binary via `--version` and `--help` smoke tests
+14. Stage artifacts in temporary directory on destination filesystem
+15. Reinspect staged Linux ELF before metadata generation and publication
+16. Publish release atomically via `mv`
+17. Generate `metadata.json`
 
 ## Build Identity
 
@@ -33,6 +36,7 @@ Fingerprint includes:
 - CMake arguments
 - Compiler version
 - CMake version
+- Effective CUDA runtime library directories on Linux CUDA builds
 
 ## Key Functions and Locations
 
@@ -66,6 +70,12 @@ Fingerprint includes:
 - Preserves user modifications via git stash
 - Prevents concurrent builds via lock directory
 - Uses temporary staging + atomic `mv` for releases
+- Uses GNU Binutils `readelf --wide --dynamic` to inspect Linux ELF paths without executing the inspected file
+- Repeats static ELF inspection before reusing existing Linux build and release artifacts
+- Discovers CUDA imported targets in a minimal isolated `LANGUAGES NONE` CMake project, not the upstream project
+- Derives `CUDAToolkit_ROOT` from effective `CUDACXX` and uses it for discovery and final configuration
+- Verifies toolkit version, CUDA headers, imported runtime library identity, final CMake cache, and generated ELF RUNPATH
+- Checks generated CUDA linker RUNPATH against selected CMake imported-library locations
 - Never touches `$HOME/AI/runtime/bin/llama-server` or production LARM files
 
 ## Error Handling Strategy
@@ -79,7 +89,7 @@ Fingerprint includes:
 
 ## Dependencies
 
-Mandatory: `git`, GNU Coreutils `timeout`/`gtimeout` for network operations, `cmake`, `ninja`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`).
+Mandatory: `git`, GNU Coreutils `timeout`/`gtimeout` for network operations, `cmake`, `ninja`, `jq`, `sha256sum` (or `shasum`), platform compiler (`clang` or `gcc`/`g++`). Linux builds additionally require GNU Binutils `readelf`.
 
 Optional: `ccache`, `nvidia-smi`/`nvcc` (for CUDA detection), `curl` (required only for the effective GitHub `--latest` selector; default provider is `git`).
 
