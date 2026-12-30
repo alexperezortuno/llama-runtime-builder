@@ -16,6 +16,10 @@ A lightweight, cross-platform Bash utility that builds and manages versioned `ll
 - Metadata generation
 - Concurrent build prevention
 
+Git network operations require GNU Coreutils `timeout` or `gtimeout` with kill-after support. Git `--latest` selects the highest numeric `bNNNN` tag by default; GitHub's official latest-release endpoint is optional.
+
+R1.5.FIX.1 is operator-accepted. R1.6 awaits operator acceptance. LRB-001 remains in progress; LRB-002 remains blocked.
+
 ## Usage Summary
 
 ### Build latest release:

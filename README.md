@@ -16,7 +16,8 @@ A lightweight, cross-platform utility for building and managing versioned `llama
 ## Requirements
 
 - Bash 3.2+
-- Git, CMake, Ninja, Curl, JQ
+- Git, GNU Coreutils `timeout` (`gtimeout` on macOS), CMake, Ninja, JQ
+- `curl` only when `--latest` uses effective provider `github`; default provider is `git`
 - **macOS**: Xcode Command Line Tools (for Metal)
 - **Linux**: GCC/G++, NVIDIA GPU + CUDA Toolkit (optional, for CUDA)
 
@@ -26,7 +27,7 @@ A lightweight, cross-platform utility for building and managing versioned `llama
 # Check dependencies
 ./llama-builder.sh --check
 
-# Build the latest release with auto-detected backend
+# Build the highest numeric b-tag with auto-detected backend
 ./llama-builder.sh --latest --backend auto
 
 # Build a specific tag with 8 jobs
@@ -54,6 +55,8 @@ Automated tests use `Bats-core`:
 ```bash
 bats tests/lrb.bats
 ```
+
+Current acceptance status: R1.5.FIX.1 is operator-accepted. R1.6 awaits operator acceptance; LRB-001 remains in progress.
 
 ## License
 
